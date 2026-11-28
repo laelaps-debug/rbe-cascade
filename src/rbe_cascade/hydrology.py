@@ -160,8 +160,9 @@ def flood_field(
     network: AssetNetwork,
     event: RainfallEvent,
     curve_number_amc2: float = 80.0,
-    catchment_area_m2: float = 2.4e7,
-    ponding_area_m2: float = 4.0e6,
+    catchment_area_m2: float | None = None,
+    ponding_area_m2: float | None = None,
+    catchment_ratio: float = 6.0,
     storage_fraction: float = 0.35,
 ) -> FloodField:
     """Per-asset water depth for one rainfall event.
@@ -181,8 +182,13 @@ def flood_field(
             this is much larger than the city, because the upstream catchment
             drains through it -- which is why these are separate arguments.
             Conflating the two understates depth by the ratio between them.
-        ponding_area_m2: Area over which the water is distributed, i.e. the
-            extent covered by the asset network.
+            Defaults to `catchment_ratio` times the ponding area.
+        ponding_area_m2: Area over which the water is distributed. Defaults
+            to the bounding box of the asset positions, which is the right
+            behaviour for a real study area whose extent is whatever the
+            query returned rather than a number chosen in advance.
+        catchment_ratio: Contributing area as a multiple of the ponding area,
+            used only when `catchment_area_m2` is not given.
         storage_fraction: Share of runoff that ponds rather than leaving
             through the drainage network. A lumped stand-in for drainage
             capacity, and the crudest assumption in the file.
@@ -190,6 +196,11 @@ def flood_field(
     Returns:
         A `FloodField`.
     """
+    if ponding_area_m2 is None:
+        ponding_area_m2 = _extent_area(network)
+    if catchment_area_m2 is None:
+        catchment_area_m2 = ponding_area_m2 * catchment_ratio
+
     fraction = runoff_fraction(event, curve_number_amc2)
     runoff_mm = event.depth_mm * fraction
     ponded_volume_m3 = runoff_mm / 1000.0 * catchment_area_m2 * storage_fraction
@@ -209,6 +220,20 @@ def flood_field(
         event=event,
         ids=network.ids(),
     )
+
+
+def _extent_area(network: AssetNetwork) -> float:
+    """Bounding-box area of the asset positions, in square metres.
+
+    Assumes positions are already in a metric frame; for Paris data that is
+    what `paris.to_local_metres` produces. A floor is applied so that a
+    degenerate extent cannot divide by zero downstream.
+    """
+    xs = np.array([a.x for a in network.assets], dtype=float)
+    ys = np.array([a.y for a in network.assets], dtype=float)
+    width = max(float(xs.max() - xs.min()), 1.0)
+    height = max(float(ys.max() - ys.min()), 1.0)
+    return width * height
 
 
 def _fill_level(

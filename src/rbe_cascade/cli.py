@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
@@ -22,6 +23,29 @@ def main(argv: list[str] | None = None) -> int:
             "demonstrated on a synthetic city."
         ),
     )
+    parser.add_argument(
+        "--city", choices=("synthetic", "paris"), default="synthetic",
+        help="synthetic (no network needed) or paris (Ville de Paris open data)",
+    )
+    parser.add_argument(
+        "--bbox", type=float, nargs=4, metavar=("LON_MIN", "LAT_MIN", "LON_MAX", "LAT_MAX"),
+        help="study area for --city paris; defaults to the Seine corridor",
+    )
+    parser.add_argument(
+        "--max-lamps", type=int, default=4000,
+        help="cap on lighting rows fetched for --city paris",
+    )
+    parser.add_argument(
+        "--cabinet-assignments", type=Path,
+        help=(
+            "CSV with asset_id,cabinet_id — a real lamp-to-cabinet table if "
+            "the Ville de Paris releases COD_ARMOIRE; replaces inference"
+        ),
+    )
+    parser.add_argument(
+        "--cache-dir", type=Path, default=Path("data/cache"),
+        help="where fetched records and elevations are cached",
+    )
     parser.add_argument("--rainfall-mm", type=float, default=62.0)
     parser.add_argument("--duration-h", type=float, default=6.0)
     parser.add_argument(
@@ -39,7 +63,31 @@ def main(argv: list[str] | None = None) -> int:
     out = args.outputs
     out.mkdir(parents=True, exist_ok=True)
 
-    city = build_city(seed=args.seed)
+    if args.city == "paris":
+        from .paris import SEINE_CORRIDOR, BoundingBox, build_paris_network
+
+        logging.basicConfig(level=logging.INFO,
+                            format="%(levelname)s %(name)s: %(message)s")
+        bbox = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
+        print(f"fetching Ville de Paris open data for {bbox}")
+        city = build_paris_network(
+            bbox=bbox,
+            cache_dir=args.cache_dir,
+            max_lamps=args.max_lamps,
+            cabinet_assignments=args.cabinet_assignments,
+        )
+        inferred = any("inferred" in a.id for a in city.assets)
+        print(
+            "\nNOTE: lamp-to-cabinet topology is "
+            + ("INFERRED, not surveyed — the open export omits COD_ARMOIRE. "
+               "Read the confidence bands, not the point estimate."
+               if inferred else "loaded from a supplied assignment table.")
+        )
+        print("Contains Ville de Paris data under ODbL; any derived database "
+              "you redistribute inherits that licence.\n")
+    else:
+        city = build_city(seed=args.seed)
+
     print(f"city: {city.n} assets, {len(city.dependencies)} dependencies, "
           f"cycles={city.has_cycle()}")
     for sector, assets in sorted(city.by_sector().items()):

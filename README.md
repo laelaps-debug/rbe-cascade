@@ -16,11 +16,47 @@ git clone https://github.com/GITHUB_USERNAME/rbe-cascade.git
 cd rbe-cascade
 pip install -e ".[dev]"
 pytest
-rbe-cascade
+rbe-cascade                 # synthetic city, no network, no credentials
+rbe-cascade --city paris    # Ville de Paris open data
 ```
 
-Needs no data and no credentials. 135 tests, all on inputs whose correct
-answer can be worked out by hand.
+178 tests, all on inputs whose correct answer can be worked out by hand.
+
+## Running on Paris
+
+`--city paris` pulls the Ville de Paris "Eclairage public" and
+"Signalisation lumineuse tricolore" registers, Enedis HTA/BT substations and
+IGN elevations, and builds the network from them. No credentials are needed;
+all three sources are open. Records are cached under `data/cache/`.
+
+Two things to know before reading any output from it.
+
+**The dependency topology is inferred, not surveyed.** The open lighting
+export does not say which cabinet each lamp is fed from — the City's
+maintenance system holds `COD_ARMOIRE` and `COD_CABLE`, but those columns are
+dropped on the way out. The pipeline therefore groups street furniture
+spatially at the ~60-lamps-per-cabinet rate the Ville de Paris lighting CCTP
+specifies, and marks every inferred dependency low-confidence so the Monte
+Carlo bands show how much the result rests on the guess. A CADA request for
+that one field would replace the inference; `--cabinet-assignments` is the
+hook for it.
+
+**This is a demonstration on real data, not a validation.** Validating a
+cascade model means comparing predicted service loss against observed
+service loss in a real flood, and that needs incident records — which lamps
+were dark, which cameras dropped, on which date. No such structured record
+is open for Paris, so the real asset geometry removes the "invented city"
+objection and nothing more.
+
+The Paris layers are ODbL. The code here is MIT and stays MIT, but any
+database you derive from them — including the cache and the inferred
+topology — inherits ODbL share-alike and needs attribution. See
+[data/README.md](data/README.md). Nothing fetched is committed, for that
+reason.
+
+If you cannot reach the portals from where you are running this, download
+the CSV or GeoJSON exports by hand and read them with
+`rbe_cascade.paris.load_local`; everything downstream is identical.
 
 ---
 
@@ -203,9 +239,10 @@ src/rbe_cascade/
   network.py     EXTENSION — dependency graph, propagation, greedy selection
   hydrology.py   EXTENSION — antecedent moisture, runoff, per-asset depth
   synthetic.py   the invented city
+  paris.py       Ville de Paris open data: fetch, reproject, infer topology
   pipeline.py    assembles assessments, runs the three comparisons
   plotting.py    figures
-tests/           135 tests
+tests/           178 tests
 docs/            clause-by-clause mapping
 outputs/         committed figures and tables
 ```

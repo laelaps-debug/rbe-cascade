@@ -8,3 +8,9 @@ build/
 dist/
 .venv/
 .DS_Store
+
+data/cache/
+data/*.csv
+data/*.geojson
+data/*.json
+!data/README.md

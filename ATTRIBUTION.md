@@ -79,3 +79,22 @@ conditioning on continuous soil moisture is the part that is mine.
 ## Libraries
 
 numpy, pandas, matplotlib and PyYAML, under their respective licences.
+
+## Open data used by `paris.py`
+
+- **Ville de Paris**, "Eclairage public" and "Signalisation lumineuse
+  tricolore", opendata.paris.fr, under the **Open Database License (ODbL)**.
+  Any database derived from these inherits ODbL share-alike and must carry
+  attribution; see `data/README.md`. The code in this repository is MIT and
+  is unaffected, because ODbL attaches to the data.
+- **Enedis**, "Postes électriques (postes HTA/BT)" and LV line geometry,
+  opendata.enedis.fr, under Licence Ouverte 2.0. Enedis states these are
+  indicative, carry no accuracy guarantee, and must not substitute for a
+  DT-DICT declaration.
+- **IGN**, elevation service on data.geopf.fr (RGE ALTI / LiDAR HD), under
+  Licence Ouverte 2.0.
+
+The ~60-lamps-per-cabinet grouping rate used for topology inference is taken
+from the Ville de Paris public lighting CCTP, which specifies that a supply
+point feeds "environ 20 points lumineux pour un coffret, 60 points pour une
+armoire".

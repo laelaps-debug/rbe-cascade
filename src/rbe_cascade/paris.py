@@ -116,6 +116,69 @@ SEINE_CORRIDOR = BoundingBox(
 )
 
 
+#: Names Opendatasoft portals use for a point geometry column, in the order
+#: worth trying. The convention is `geo_point_2d`, but it is a convention and
+#: not a rule -- Enedis and several others differ, and an `in_bbox` filter on
+#: a column that is not there returns an empty result set rather than an
+#: error, which looks exactly like an area with no assets in it.
+GEO_FIELD_CANDIDATES = (
+    "geo_point_2d",
+    "geo_point",
+    "geo_shape",
+    "geom_x_y",
+    "coordonnees",
+    "position",
+    "geolocalisation",
+)
+
+
+def search_catalog(base: str, query: str, limit: int = 12) -> list[dict]:
+    """Find datasets on an Opendatasoft portal by free text.
+
+    Dataset identifiers are not always the slug in the portal's own URL, and
+    guessing one wastes a round trip for no diagnostic value. Asking the
+    catalog gives the real identifier and the record count together.
+    """
+    url = f"{base}?" + urllib.parse.urlencode(
+        {"where": f'search(dataset_id, "{query}") or search(title, "{query}")',
+         "limit": limit}
+    )
+    payload = _get_json(url)
+    out = []
+    for entry in payload.get("results", []):
+        meta = entry.get("metas", {}).get("default", {})
+        out.append({
+            "dataset_id": entry.get("dataset_id"),
+            "title": meta.get("title"),
+            "records": meta.get("records_count"),
+        })
+    return out
+
+
+def resolve_geo_field(dataset: str, base: str = PARIS_API) -> str | None:
+    """Find which column actually holds this dataset's point geometry.
+
+    One unfiltered record is enough. Returns the column name to use in an
+    `in_bbox` filter, or None when no recognisable geometry column exists --
+    in which case a bounding-box query cannot work and the caller should say
+    so rather than return an empty list.
+    """
+    sample = fetch_records(dataset, None, base=base, max_records=1,
+                           cache_dir=None)
+    if not sample:
+        return None
+    present = set(sample[0])
+    for candidate in GEO_FIELD_CANDIDATES:
+        if candidate in present:
+            return candidate
+    # Fall back to anything that smells geographic and parses as a point.
+    for key in present:
+        if "geo" in key.lower() or "coord" in key.lower():
+            if _coerce_point({key: sample[0][key]}) is not None:
+                return key
+    return None
+
+
 def fetch_records(
     dataset: str,
     bbox: BoundingBox | None = None,
@@ -124,8 +187,13 @@ def fetch_records(
     max_records: int | None = None,
     cache_dir: Path | None = None,
     force: bool = False,
+    geo_field: str | None = None,
 ) -> list[dict]:
     """Page through an Opendatasoft v2.1 dataset and return the records.
+
+    When a bounding box is given, the geometry column is resolved from the
+    data rather than assumed, because portals name it differently and a
+    filter on the wrong column returns zero rows with a 200 status.
 
     Results are cached to `cache_dir` keyed on the query, because these
     endpoints are rate-limited and re-running the pipeline should not re-pull
@@ -138,7 +206,19 @@ def fetch_records(
     """
     params: dict[str, str | int] = {"limit": PAGE_LIMIT}
     if bbox is not None:
-        params["where"] = bbox.as_odsql()
+        if geo_field is None:
+            geo_field = resolve_geo_field(dataset, base)
+            if geo_field is None:
+                raise RuntimeError(
+                    f"{dataset} has no recognisable point-geometry column, so "
+                    f"it cannot be filtered by bounding box. Fetch it "
+                    f"unfiltered and filter in Python, or name the column "
+                    f"with geo_field=."
+                )
+            if geo_field != "geo_point_2d":
+                log.info("%s: filtering on %r, not geo_point_2d",
+                         dataset, geo_field)
+        params["where"] = bbox.as_odsql(geo_field)
     if select:
         params["select"] = select
 
@@ -539,6 +619,8 @@ def infer_cabinets(
     street_assets: list[Asset],
     lamps_per_cabinet: int = LAMPS_PER_CABINET,
     confidence: float = INFERRED_CONFIDENCE,
+    lon_scale: float = 1.0,
+    defer_elevation: bool = False,
 ) -> tuple[list[Asset], list[Dependency]]:
     """Infer feeder cabinets by grouping nearby street furniture.
 
@@ -555,6 +637,27 @@ def infer_cabinets(
     bands in `propagate_with_confidence_bands` are the honest reading of the
     result.
 
+    Args:
+        lon_scale: multiplier applied to x before the space-filling sort,
+            for coordinates in degrees. A degree of longitude is shorter than
+            a degree of latitude everywhere but the equator (about 0.66 of it
+            at the latitude of Paris), so sorting raw degrees stretches each
+            group east-west. Pass cos(latitude); pass 1.0 for coordinates
+            already in metres.
+        defer_elevation: leave cabinet elevation at zero for a later lookup
+            instead of deriving it from the members.
+
+            Deriving it is the wrong answer on real data and worth spelling
+            out, because it silently disables the whole cascade. A cabinet
+            put at the median elevation of the sixty assets it feeds sits
+            several metres above the lowest of them, since those sixty span
+            whatever terrain the group covers. Flood water deep enough to
+            reach the low-lying lamps then never reaches any cabinet, no
+            cabinet ever fails, nothing propagates, and every cascade figure
+            comes out identical to the published method -- not because
+            dependency does not matter but because the geometry was invented.
+            A cabinet stands at a specific place; sample the ground there.
+
     Returns:
         (cabinet assets, dependencies from cabinet to each member).
     """
@@ -562,7 +665,7 @@ def infer_cabinets(
         return [], []
 
     order = _hilbert_order(
-        np.array([a.x for a in street_assets]),
+        np.array([a.x for a in street_assets]) * lon_scale,
         np.array([a.y for a in street_assets]),
     )
     ordered = [street_assets[i] for i in order]
@@ -573,10 +676,13 @@ def infer_cabinets(
         members = ordered[start : start + lamps_per_cabinet]
         cx = float(np.mean([m.x for m in members]))
         cy = float(np.mean([m.y for m in members]))
-        # A cabinet sits at street level among the assets it feeds; take the
-        # median rather than the mean so one outlier cannot lift it out of a
-        # dip, which would make it implausibly flood-proof.
-        cz = float(np.median([m.elevation for m in members]))
+        # Fallback only, for a network with no elevation service behind it:
+        # the median of the members, which is biased high for the reason in
+        # the docstring above. The real-data path defers and looks up the
+        # ground at the cabinet's own position.
+        cz = 0.0 if defer_elevation else float(
+            np.median([m.elevation for m in members])
+        )
         cabinet = Asset(
             id=f"feeder_cabinet-inferred-{group_index:04d}",
             kind="feeder_cabinet",
@@ -604,18 +710,27 @@ def _hilbert_order(x: np.ndarray, y: np.ndarray, bits: int = 10) -> np.ndarray:
     Coordinates are quantised to a 2^bits grid before ordering, which at the
     default is about 2 m over a 2 km study area -- finer than the grouping
     needs.
+
+    Both axes are divided by the SAME span, so the aspect ratio survives
+    quantisation. Normalising each axis to fill the grid independently is the
+    obvious implementation and it is wrong here: it stretches the narrow axis
+    until the study area is square, which makes groups elongated on the
+    ground, and it silently cancels any scale factor applied to one axis
+    beforehand.
     """
     n = 1 << bits
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
 
-    def scale(v: np.ndarray) -> np.ndarray:
-        lo, hi = float(v.min()), float(v.max())
-        if hi - lo < 1e-12:
-            return np.zeros_like(v, dtype=int)
-        return np.clip(((v - lo) / (hi - lo) * (n - 1)).astype(int), 0, n - 1)
-
-    xi, yi = scale(x), scale(y)
+    x0, y0 = float(x.min()), float(y.min())
+    span = max(float(x.max()) - x0, float(y.max()) - y0)
+    if span < 1e-12:
+        xi = np.zeros(len(x), dtype=int)
+        yi = np.zeros(len(y), dtype=int)
+    else:
+        factor = (n - 1) / span
+        xi = np.clip(((x - x0) * factor).astype(int), 0, n - 1)
+        yi = np.clip(((y - y0) * factor).astype(int), 0, n - 1)
 
     distances = np.empty(len(xi), dtype=np.int64)
     for k in range(len(xi)):
@@ -716,6 +831,17 @@ def build_paris_network(
                           cache_dir=cache_dir),
             bbox,
         )
+        if not substations:
+            found = search_catalog(ENEDIS_API, "poste")
+            log.warning(
+                "Enedis returned no substations in %s. Datasets matching "
+                "'poste' on that portal: %s. Run with --diagnose for the "
+                "field list.",
+                bbox,
+                ", ".join(
+                    f"{d['dataset_id']} ({d['records']} rows)" for d in found
+                ) or "none",
+            )
     except RuntimeError as exc:
         log.warning("Enedis unavailable (%s); continuing without substations", exc)
         substations = []
@@ -730,21 +856,33 @@ def build_paris_network(
             f"field names reported by describe_schema()."
         )
 
+    # Cabinets are placed before elevations are fetched, so that each one's
+    # ground height is sampled at its own position in the same pass as the
+    # assets it feeds. Deriving it from the members instead puts every
+    # cabinet above the lowest lamp it serves and silently kills the cascade.
+    if cabinet_assignments is not None:
+        cabinets, deps = [], load_cabinet_assignments(cabinet_assignments, street)
+    else:
+        lat0 = float(np.mean([a.y for a in street]))
+        cabinets, deps = infer_cabinets(
+            street,
+            lon_scale=math.cos(math.radians(lat0)),
+            defer_elevation=True,
+        )
+
     located = attach_elevations(
-        street + substations,
+        street + cabinets + substations,
         cache_path=(cache_dir / "elevations.json") if cache_dir else None,
     )
     located = to_local_metres(located)
 
-    street_local = [a for a in located if a.kind in ("streetlight", "traffic_signal")]
+    surviving = {a.id for a in located}
+    deps = [
+        d for d in deps
+        if d.upstream in surviving and d.downstream in surviving
+    ]
+    cabinets_local = [a for a in located if a.kind == "feeder_cabinet"]
     substations_local = [a for a in located if a.kind == "substation"]
+    deps += connect_to_substations(cabinets_local, substations_local)
 
-    if cabinet_assignments is not None:
-        cabinets, deps = [], load_cabinet_assignments(cabinet_assignments, street_local)
-    else:
-        cabinets, deps = infer_cabinets(street_local)
-    deps += connect_to_substations(cabinets, substations_local)
-
-    return AssetNetwork(
-        assets=street_local + cabinets + substations_local, dependencies=deps
-    )
+    return AssetNetwork(assets=located, dependencies=deps)

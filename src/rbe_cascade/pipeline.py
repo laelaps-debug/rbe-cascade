@@ -113,6 +113,52 @@ class ComparisonResult:
     propagation: net.PropagationResult
     bands: dict[str, np.ndarray]
 
+    def cascade_diagnostic(self, network: AssetNetwork) -> str | None:
+        """Explain an inert cascade, or return None if it is working.
+
+        A cascade that changes nothing looks exactly like a finding -- every
+        column identical, every delta zero -- and reads as "dependency does
+        not matter here". Usually it means no asset with anything downstream
+        of it is in the footprint, so there was never a source to propagate
+        from and the comparison was vacuous rather than negative. Said once,
+        plainly, rather than left for the reader to infer from a table of
+        zeros.
+        """
+        has_downstream = {d.upstream for d in network.dependencies}
+        if not has_downstream:
+            return (
+                "no dependencies in the network at all, so the cascade "
+                "cannot do anything. Check that cabinet inference ran."
+            )
+
+        sources_wet = [
+            network.ids()[i]
+            for i in range(network.n)
+            if network.ids()[i] in has_downstream
+            and self.propagation.direct_loss[i] > 0.0
+        ]
+        if sources_wet:
+            return None
+
+        upstream_kinds = sorted({
+            a.kind for a in network.assets if a.id in has_downstream
+        })
+        wet_kinds = sorted({
+            network.assets[i].kind
+            for i in range(network.n)
+            if self.field.wet_mask[i]
+        })
+        return (
+            "CASCADE IS INERT. No asset with anything downstream of it is in "
+            "the flood footprint, so nothing propagates and every cascade "
+            "figure necessarily equals the published method. This is not a "
+            "finding about dependency.\n"
+            f"  upstream kinds in the network : {', '.join(upstream_kinds)}\n"
+            f"  kinds in the footprint       : {', '.join(wet_kinds) or 'none'}\n"
+            "  Most likely cause: the upstream assets sit at elevations the "
+            "flood never reaches. Check how their elevation was set."
+        )
+
     def table(self) -> list[dict]:
         base = self.baseline.disaggregated()
         casc = self.cascade.disaggregated()

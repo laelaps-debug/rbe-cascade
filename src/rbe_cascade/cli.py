@@ -46,6 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         "--cache-dir", type=Path, default=Path("data/cache"),
         help="where fetched records and elevations are cached",
     )
+    parser.add_argument(
+        "--diagnose", action="store_true",
+        help=(
+            "report each source's live schema and record counts without "
+            "running the model; use when a source returns nothing"
+        ),
+    )
     parser.add_argument("--rainfall-mm", type=float, default=62.0)
     parser.add_argument("--duration-h", type=float, default=6.0)
     parser.add_argument(
@@ -62,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
 
     out = args.outputs
     out.mkdir(parents=True, exist_ok=True)
+
+    if args.diagnose:
+        return _diagnose(args)
 
     if args.city == "paris":
         from .paris import SEINE_CORRIDOR, BoundingBox, build_paris_network
@@ -117,12 +127,14 @@ def main(argv: list[str] | None = None) -> int:
                           formatters={c: "{:.4f}".format
                                       for c in table.columns[1:]}))
 
-    extra = result.propagation.cascade_contribution
-    dry_but_lost = (
-        (~result.field.wet_mask) & (extra > 0.25)
-    ).sum()
-    print(f"\n{dry_but_lost} assets outside the flood footprint have a service-loss "
-          f"probability above 0.25 through dependency alone.")
+    diagnostic = result.cascade_diagnostic(city)
+    if diagnostic:
+        print(f"\n{diagnostic}")
+    else:
+        extra = result.propagation.cascade_contribution
+        dry_but_lost = ((~result.field.wet_mask) & (extra > 0.25)).sum()
+        print(f"\n{dry_but_lost} assets outside the flood footprint have a "
+              f"service-loss probability above 0.25 through dependency alone.")
 
     # 2. Antecedent moisture sweep.
     sweep = antecedent_sweep(city, depth_mm=args.rainfall_mm,
@@ -152,6 +164,81 @@ def main(argv: list[str] | None = None) -> int:
         plotting.plot_interventions(interventions, out / "interventions.png"),
     ]
     print(f"\nwrote {len(figures)} figures and 3 tables to {out}/")
+    return 0
+
+
+def _diagnose(args) -> int:
+    """Probe each source twice: unfiltered, then inside the bounding box.
+
+    A source returning zero rows has two very different causes, and the
+    difference is the whole diagnosis. Rows unfiltered but none in the box
+    means the geofilter field is wrong or the area genuinely has none of
+    that asset. Zero either way means the dataset identifier is wrong.
+    """
+    from .paris import (
+        ENEDIS_API,
+        LIGHTING_DATASET,
+        PARIS_API,
+        SEINE_CORRIDOR,
+        SIGNALS_DATASET,
+        SUBSTATION_DATASET,
+        BoundingBox,
+        _coerce_point,
+        describe_schema,
+        fetch_records,
+        resolve_geo_field,
+        search_catalog,
+    )
+
+    logging.basicConfig(level=logging.WARNING)
+    bbox = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
+    sources = [
+        ("Ville de Paris · lighting", LIGHTING_DATASET, PARIS_API),
+        ("Ville de Paris · signals", SIGNALS_DATASET, PARIS_API),
+        ("Enedis · HTA/BT substations", SUBSTATION_DATASET, ENEDIS_API),
+    ]
+
+    for label, dataset, base in sources:
+        print(f"\n{'=' * 68}\n{label}\n  dataset: {dataset}\n  host:    {base}")
+        try:
+            unfiltered = fetch_records(dataset, None, base=base, max_records=3,
+                                       cache_dir=None)
+        except RuntimeError as exc:
+            print(f"  UNREACHABLE: {exc}")
+            continue
+
+        print(f"  unfiltered: {len(unfiltered)} row(s) returned")
+        if not unfiltered:
+            matches = search_catalog(base, dataset.split("-")[0])
+            print("  >>> dataset returned nothing at all. Candidates on this "
+                  "portal:")
+            for entry in matches:
+                print(f"        {entry['dataset_id']}  "
+                      f"({entry['records']} rows)  {entry['title']}")
+            continue
+
+        point = _coerce_point(unfiltered[0])
+        print(f"  geometry parsed from first row: {point}")
+        geo_field = resolve_geo_field(dataset, base)
+        print(f"  geometry column resolved to:    {geo_field!r}")
+        if geo_field is None:
+            print("  >>> no recognisable geometry column, so in_bbox cannot "
+                  "work. Geo-ish columns present:",
+                  [k for k in unfiltered[0] if "geo" in k.lower()
+                   or "coord" in k.lower()] or "NONE")
+        print("  " + describe_schema(unfiltered, n=1).replace("\n", "\n  "))
+
+        try:
+            inside = fetch_records(dataset, bbox, base=base, max_records=3,
+                                   cache_dir=None, geo_field=geo_field)
+            print(f"  inside {bbox}: {len(inside)} row(s)")
+            if not inside:
+                print("  >>> rows exist but none in the box, and the geometry "
+                      "column is correct. This area genuinely has none of "
+                      "this asset in this dataset.")
+        except RuntimeError as exc:
+            print(f"  geofilter FAILED: {exc}")
+    print()
     return 0
 
 

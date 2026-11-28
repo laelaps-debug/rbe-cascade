@@ -361,3 +361,59 @@ class TestLoadLocal:
         p.write_text("[]")
         with pytest.raises(ValueError, match="no records"):
             load_local(p)
+
+
+class TestGeoFieldResolution:
+    """Why the geometry column is resolved rather than assumed.
+
+    An in_bbox filter on a column that does not exist returns an empty
+    result set with a 200 status — indistinguishable from an area with no
+    assets in it. That is exactly what the first Enedis call did.
+    """
+
+    def test_bbox_clause_takes_the_resolved_field_name(self):
+        from rbe_cascade.paris import BoundingBox
+
+        bbox = BoundingBox(2.34, 48.83, 2.40, 48.86)
+        assert bbox.as_odsql("geo_point") == (
+            "in_bbox(geo_point, 48.83, 2.34, 48.86, 2.4)"
+        )
+
+    def test_candidates_include_the_common_spellings(self):
+        from rbe_cascade.paris import GEO_FIELD_CANDIDATES
+
+        for name in ("geo_point_2d", "geo_point", "geo_shape"):
+            assert name in GEO_FIELD_CANDIDATES
+
+    def test_resolution_prefers_the_conventional_name(self, monkeypatch):
+        import rbe_cascade.paris as paris
+
+        monkeypatch.setattr(
+            paris, "fetch_records",
+            lambda *a, **k: [{"geo_shape": {}, "geo_point_2d": {}, "foyer": "F1"}],
+        )
+        assert paris.resolve_geo_field("x") == "geo_point_2d"
+
+    def test_resolution_falls_through_to_an_alternative(self, monkeypatch):
+        import rbe_cascade.paris as paris
+
+        monkeypatch.setattr(
+            paris, "fetch_records",
+            lambda *a, **k: [{"geo_point": {"lon": 2.3, "lat": 48.8}}],
+        )
+        assert paris.resolve_geo_field("x") == "geo_point"
+
+    def test_resolution_returns_none_without_geometry(self, monkeypatch):
+        import rbe_cascade.paris as paris
+
+        monkeypatch.setattr(paris, "fetch_records",
+                            lambda *a, **k: [{"code": "A1", "nom": "x"}])
+        assert paris.resolve_geo_field("x") is None
+
+    def test_bbox_fetch_refuses_a_dataset_with_no_geometry(self, monkeypatch):
+        import rbe_cascade.paris as paris
+        from rbe_cascade.paris import SEINE_CORRIDOR
+
+        monkeypatch.setattr(paris, "resolve_geo_field", lambda *a, **k: None)
+        with pytest.raises(RuntimeError, match="no recognisable point-geometry"):
+            paris.fetch_records("x", SEINE_CORRIDOR, cache_dir=None)

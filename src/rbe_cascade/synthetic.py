@@ -1,0 +1,163 @@
+"""A synthetic city, for running the method on something reproducible.
+
+No municipality's asset register is public at the resolution this needs, and
+the ones that exist are not redistributable. So the demonstration runs on an
+invented city whose structure is chosen to resemble the real thing in the
+ways that matter here: street furniture hangs off a small number of feeder
+cabinets, cabinets hang off fewer substations, and the records of which hangs
+off which get progressively worse as you go down the hierarchy.
+
+That last property is the one to keep in view. Energy assets are surveyed
+because somebody is liable for them; the dependency of a given street light
+on a given cabinet is frequently inferred from proximity, and the confidence
+values here say so.
+
+Everything in this file is invented. No figure produced from it is a
+measurement.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .network import Asset, AssetNetwork, Dependency
+
+# Urban Sectors, in the sense of CWA 18284:2026 §3.26 -- these become the
+# Macro Categories of the assessment.
+SECTOR_ENERGY = "Energy"
+SECTOR_TRANSPORT = "Transport"
+SECTOR_ICT = "Information and Communication Technologies"
+
+# Depth at which each asset class fails, in metres of standing water.
+# Ground-mounted electrical plant goes first; a column-mounted lamp survives
+# until the water reaches its base compartment.
+FAILURE_THRESHOLD_M = {
+    "substation": 0.45,
+    "feeder_cabinet": 0.25,
+    "comms_node": 0.30,
+    "traffic_signal": 0.40,
+    "cctv": 0.70,
+    "streetlight": 0.55,
+}
+
+SECTOR_OF = {
+    "substation": SECTOR_ENERGY,
+    "feeder_cabinet": SECTOR_ENERGY,
+    "comms_node": SECTOR_ICT,
+    "cctv": SECTOR_ICT,
+    "traffic_signal": SECTOR_TRANSPORT,
+    "streetlight": SECTOR_TRANSPORT,
+}
+
+
+def build_city(
+    seed: int = 20261128,
+    n_substations: int = 3,
+    cabinets_per_substation: int = 6,
+    lights_per_cabinet: int = 14,
+    signals_per_cabinet: int = 2,
+    cctv_per_cabinet: int = 1,
+    extent_m: float = 2000.0,
+) -> AssetNetwork:
+    """Generate the asset network.
+
+    Terrain is a valley running west to east with a low corridor through the
+    middle, so that elevation correlates with position and flooding hits a
+    contiguous band of assets rather than a random scatter. That correlation
+    matters: it is what makes failures cluster, and clustered failure is the
+    case where independent assessment and cascade-aware assessment diverge.
+    """
+    rng = np.random.default_rng(seed)
+    assets: list[Asset] = []
+    deps: list[Dependency] = []
+
+    def elevation_at(x: float, y: float) -> float:
+        # Valley floor along y = extent/2, rising towards both edges, with a
+        # gentle downstream gradient west to east and metre-scale roughness.
+        across = abs(y - extent_m / 2.0) / (extent_m / 2.0)
+        return float(
+            4.0 + 11.0 * across**1.6 - 2.0 * (x / extent_m) + rng.normal(0, 0.35)
+        )
+
+    def place(kind: str, x: float, y: float, idx: int) -> Asset:
+        x = float(np.clip(x, 0, extent_m))
+        y = float(np.clip(y, 0, extent_m))
+        asset = Asset(
+            id=f"{kind}-{idx:03d}",
+            kind=kind,
+            x=x,
+            y=y,
+            elevation=elevation_at(x, y),
+            threshold_m=FAILURE_THRESHOLD_M[kind],
+            sector=SECTOR_OF[kind],
+        )
+        assets.append(asset)
+        return asset
+
+    counters = {k: 0 for k in FAILURE_THRESHOLD_M}
+
+    def next_id(kind: str) -> int:
+        counters[kind] += 1
+        return counters[kind]
+
+    for s in range(n_substations):
+        sx = extent_m * (s + 0.5) / n_substations
+        sy = extent_m / 2.0 + rng.normal(0, 240)
+        sub = place("substation", sx, sy, next_id("substation"))
+
+        # One comms node per substation, co-sited as they usually are.
+        comms = place(
+            "comms_node", sx + rng.normal(0, 60), sy + rng.normal(0, 60),
+            next_id("comms_node"),
+        )
+        # Co-sited plant is documented: high confidence.
+        deps.append(Dependency(sub.id, comms.id, strength=0.95, confidence=0.95))
+
+        for _ in range(cabinets_per_substation):
+            cx = sx + rng.normal(0, 320)
+            cy = sy + rng.normal(0, 300)
+            cab = place("feeder_cabinet", cx, cy, next_id("feeder_cabinet"))
+            # Substation to cabinet is in the network operator's records.
+            deps.append(
+                Dependency(sub.id, cab.id, strength=0.98, confidence=0.92)
+            )
+
+            for _ in range(lights_per_cabinet):
+                light = place(
+                    "streetlight", cx + rng.normal(0, 120),
+                    cy + rng.normal(0, 120), next_id("streetlight"),
+                )
+                # Which column is on which cabinet is usually inferred from
+                # proximity, not surveyed. This is where the uncertainty is.
+                deps.append(
+                    Dependency(
+                        cab.id, light.id,
+                        strength=1.0,
+                        confidence=float(rng.uniform(0.45, 0.8)),
+                    )
+                )
+
+            for _ in range(signals_per_cabinet):
+                sig = place(
+                    "traffic_signal", cx + rng.normal(0, 150),
+                    cy + rng.normal(0, 150), next_id("traffic_signal"),
+                )
+                deps.append(
+                    Dependency(cab.id, sig.id, strength=1.0, confidence=0.85)
+                )
+
+            for _ in range(cctv_per_cabinet):
+                cam = place(
+                    "cctv", cx + rng.normal(0, 150), cy + rng.normal(0, 150),
+                    next_id("cctv"),
+                )
+                # A camera needs both power and backhaul, so it carries two
+                # dependencies and fails if either is lost.
+                deps.append(
+                    Dependency(cab.id, cam.id, strength=1.0, confidence=0.80)
+                )
+                deps.append(
+                    Dependency(comms.id, cam.id, strength=0.9, confidence=0.6)
+                )
+
+    return AssetNetwork(assets=assets, dependencies=deps)

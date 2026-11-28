@@ -1,0 +1,239 @@
+# rbe-cascade
+
+A reference implementation of the RBE Method published in **CWA 18284:2026**,
+plus a proposed extension: a cascade-aware vulnerability indicator and an
+antecedent-conditioned Exposure Value.
+
+The published method assesses each exposed element independently and
+aggregates by weighted mean. Nothing in that chain lets one element's Risk
+Value depend on another's — so a street light that fails because its feeder
+cabinet was submerged is scored as an unrelated bad result, and the fact that
+hardening the cabinet would fix both is invisible. This repository quantifies
+what that omission costs, on a synthetic city.
+
+```bash
+git clone https://github.com/GITHUB_USERNAME/rbe-cascade.git
+cd rbe-cascade
+pip install -e ".[dev]"
+pytest
+rbe-cascade
+```
+
+Needs no data and no credentials. 135 tests, all on inputs whose correct
+answer can be worked out by hand.
+
+---
+
+## Relationship to the CWA
+
+CWA 18284:2026, *RBE Assessment System: Climate Risk Evaluation at Building
+and Neighbourhood scale*, was approved on 2026-10-26 and published in
+November 2026 by CEN/WS SuPeRBE, where I was a contributor — I reviewed the
+successive drafts and submitted formal comments through the CEN/CENELEC
+commenting process.
+
+**This repository is not an output of that workshop.** It is independent
+work, written afterwards, proposing an extension the published document does
+not contain and has not considered. Nothing here is endorsed by CEN,
+CEN/CENELEC or the workshop. A CEN Workshop Agreement is also not a standard;
+the document says so in its own front matter.
+
+`src/rbe_cascade/method.py` and `normalise.py` implement the published
+equations and add nothing to them. `network.py` and `hydrology.py` are the
+extension. [ATTRIBUTION.md](ATTRIBUTION.md) draws the line precisely, and
+[docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) maps every function to the
+clause it implements.
+
+---
+
+## Why the extension fits without changing the method
+
+§4.4.2 requires every indicator to be normalised to [0, 1]. §4.4.3.4
+aggregates vulnerability indicators by weighted sum. A **probability of
+service loss is already on [0, 1]**, so it is a legal vulnerability indicator
+and drops into equation (6) unmodified.
+
+That constraint drove the design. An extension that requires the method to be
+rewritten is an extension nobody adopts; one that enters as an ordinary
+indicator can be used by any contextualisation tomorrow.
+
+The propagation is
+
+```
+P(i) = 1 − (1 − d(i)) · Π     (1 − P(j) · c(j,i) · k(j,i))
+                     j ∈ up(i)
+```
+
+Asset *i* survives only if it survives direct damage **and** is not taken out
+through any dependency, with each path discounted by its strength `c` and by
+`k`, the confidence that the dependency exists at all. That last term matters:
+in municipal asset registers, which lamp hangs off which cabinet is usually
+inferred from proximity rather than surveyed.
+
+---
+
+## Three results
+
+All figures are from the synthetic city: 330 assets across three Urban
+Sectors, 345 dependencies, under a 62 mm / 6 h storm on ground at 0.82
+saturation.
+
+### 1. Dependency raises assessed risk, unevenly
+
+![Sector comparison](outputs/sector_comparison.png)
+
+Overall Risk Value rises **14.7%** (0.1522 → 0.1745) when the vulnerability
+indicator accounts for dependency. Hazard and Exposure Values are identical
+across the two runs, so the entire difference is attributable to cascade.
+
+The distribution matters more than the total:
+
+| Macro Category | As published | With cascade | Change |
+|---|---|---|---|
+| Energy | 0.0840 | 0.0840 | **0.0%** |
+| Transport | 0.1467 | 0.1701 | +15.9% |
+| ICT | 0.2258 | 0.2695 | +19.3% |
+| — CCTV | 0.1353 | 0.2226 | **+64.5%** |
+
+Energy does not move at all, and that is the correct answer rather than a
+bug: substations and feeder cabinets sit at the roots of the dependency
+graph, with nothing upstream to inherit failure from. The published method is
+already right about them. CCTV moves most because each camera needs both
+power and backhaul and fails if either is lost — a dependency pattern the
+method cannot express.
+
+![Network](outputs/network.png)
+
+**13 assets outside the flood footprint** finish with a service-loss
+probability above 0.25. They are dry and undamaged and out of service, and in
+the published method they score zero, because equation (7) is a geometric
+mean and their Exposure Value is zero.
+
+### 2. The same storm is a different hazard on wet ground
+
+![Antecedent moisture](outputs/antecedent.png)
+
+Holding rainfall fixed at 62 mm and varying only antecedent soil moisture
+from 0.10 to 0.95 moves the Overall Risk Value by a factor of **1.8**
+(0.1031 → 0.1862), as runoff fraction rises from 0.27 to 0.65 and the
+footprint grows from 33 to 60 assets.
+
+The method already allows for this: equation (13) carries `EV_t`, `HV_t` and
+`VV_t` at a reference time, and §4.7.2 states that exposure may change.
+What it does not supply is a procedure for computing a time-varying Exposure
+Value — §4.4.3.3.1 assesses exposure by counting units or surface-area
+percentages, which is static. This supplies one, by making the SCS Curve
+Number antecedent adjustment continuous and driving it from observed soil
+moisture instead of a three-class lookup on the previous five days' rainfall.
+
+There is an obvious objection — soil moisture conditions the *hazard*, not
+exposure, since the asset does not move. §4.4.3.3 settles it: exposure
+criteria describe elements "in places and settings **potentially affected by
+the specified hazard**". The footprint grows, so exposure grows.
+
+### 3. Cascade changes which interventions you pick
+
+![Interventions](outputs/interventions.png)
+
+Harden eight assets, chosen three ways, scored with the method's own
+equations (14) and (18):
+
+| Strategy | Response effectiveness | Residual risk | Service loss removed |
+|---|---|---|---|
+| Most likely to fail | 45.5% | 0.095 | 16.90 |
+| Criticality, ranked | 56.9% | 0.075 | 21.47 |
+| Criticality, greedy | **57.1%** | **0.075** | **22.00** |
+
+"Most likely to fail" is the ranking available from independent assessment.
+It picks the assets with the deepest water over them. "Criticality" ranks by
+how much total service loss disappears when an asset is protected, which
+needs the dependency graph and cannot be derived from independent Risk Values
+at all.
+
+Ranking by individual criticality and taking the top *k* is the obvious use of
+the graph and it is not the right one: the effects overlap, so the best *k*
+individually is not the best set of *k*. Greedy selection — pick, apply,
+re-score, repeat — is the standard answer for a submodular objective and the
+one implemented in `greedy_hardening_set`.
+
+---
+
+## The finding worth arguing about
+
+Weighted-mean aggregation dilutes concentrated failure, and the method says so
+itself. §4.4.3.8 warns that aggregation lets low values compensate for high
+ones and that the Overall Risk Value may conceal critical conditions.
+
+Here is that warning as a number. Between the first and third strategies
+above, **service loss removed differs by 30%** (16.90 against 22.00) — but
+the Overall Risk Value separates them by **11.6 percentage points** of
+response effectiveness, and residual risk by 0.02. A decision made on the
+aggregate alone would barely distinguish two interventions whose actual
+effect on service differs substantially.
+
+This is not fixed by a better indicator. The dilution is in equations (8)
+through (10), and arguing for a different aggregation rule at Macro Category
+level for networked sectors is a change to the method, not a contextualisation
+choice. That is the harder claim and where the real research sits.
+
+---
+
+## Topology uncertainty
+
+![Confidence](outputs/confidence.png)
+
+The deterministic propagation folds confidence in as a multiplier, which
+gives a point estimate and hides how much rests on topology nobody surveyed.
+`propagate_with_confidence_bands` instead treats each dependency as present
+or absent with probability `k` and propagates over sampled graphs.
+
+Across the 30 most-affected assets the 5th–95th percentile band averages
+**0.34 wide**, and reaches 0.99 for assets whose only dependency is inferred.
+That is the honest answer to "what happens when the network is mostly
+guesswork", and it argues for spending survey effort before modelling effort.
+
+---
+
+## Layout
+
+```
+src/rbe_cascade/
+  normalise.py   §4.4.2  — equations (2), (3), Tables 1 and 2
+  method.py      §4.4-4.7 — equations (4)-(23), the assessment hierarchy
+  network.py     EXTENSION — dependency graph, propagation, greedy selection
+  hydrology.py   EXTENSION — antecedent moisture, runoff, per-asset depth
+  synthetic.py   the invented city
+  pipeline.py    assembles assessments, runs the three comparisons
+  plotting.py    figures
+tests/           135 tests
+docs/            clause-by-clause mapping
+outputs/         committed figures and tables
+```
+
+---
+
+## Limitations
+
+- **Everything is synthetic.** The city is invented. No figure here is a
+  measurement, and each is labelled on the image itself.
+- **The ponding model is a planar fill**, not hydraulic routing: no momentum,
+  no drainage network, no time dimension. Adequate to show the Exposure Value
+  moves with antecedent conditions; inadequate for operational use.
+- **Dependency strengths are assumed, not calibrated.** Calibrating `c(j,i)`
+  needs observed service-loss events, which are rare and poorly recorded.
+  This is the binding constraint on doing the same thing with real data.
+- **Annexes D and E of the CWA were not consulted.** They hold the Key Risk
+  Categories with their reference criteria and indicators. Whether the
+  indicators here duplicate or complement those is an open question and the
+  first thing to check before taking this further.
+- Risk Categories are equally weighted within each Macro Category. A real
+  contextualisation (§5.2.9) would set weights from local priorities.
+- Cascade is modelled as instantaneous. Restoration sequencing, crew
+  availability and time-to-repair are all out of scope, and they are what
+  turn a service-loss probability into an impact.
+
+---
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

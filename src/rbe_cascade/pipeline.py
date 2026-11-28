@@ -1,0 +1,304 @@
+"""Assembling an RBE assessment, with and without the cascade indicator.
+
+Three comparisons are run, each isolating one claim:
+
+1. Cascade vs independent assessment of the same event. Hazard and Exposure
+   Values are identical across the two runs and only the vulnerability
+   indicator differs, so the whole divergence is attributable to dependency.
+
+2. The same storm over dry and saturated ground. Here the antecedent
+   conditioning moves the Hazard and Exposure Values, which the published
+   method permits (equation 13) but gives no procedure for.
+
+3. Two hardening strategies under the same budget, scored with the method's
+   own response-effectiveness equations (14) and (18).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import hydrology, method, network as net
+from .hydrology import FloodField, RainfallEvent
+from .method import Assessment, Issue, MacroCategory, RiskCategory, WeightedIndicator
+from .network import AssetNetwork
+
+ISSUE_FLOOD = "B. Flood"
+
+
+def build_assessment(
+    network: AssetNetwork,
+    field: FloodField,
+    vulnerability: np.ndarray,
+    vulnerability_label: str,
+    issue_name: str = ISSUE_FLOOD,
+) -> Assessment:
+    """Assemble a one-Issue assessment from a flood field.
+
+    Risk Categories are formed per (Urban Sector, asset kind) pair, which is
+    the §3.22 definition applied to this network: one hazard against one
+    exposed element. Within a Macro Category the Risk Categories are equally
+    weighted, which §4.4.3.6 permits and a real contextualisation would
+    replace with weights reflecting local priorities.
+
+    Args:
+        vulnerability: Per-asset vulnerability on [0, 1], already normalised.
+            Pass direct failure probability for the published-method baseline
+            or cascade service loss for the extension.
+        vulnerability_label: Indicator name, carried into the output.
+    """
+    exposure_by_sector = hydrology.sector_exposure(network, field)
+    hv = hydrology.hazard_value(field)
+
+    macro_categories: list[MacroCategory] = []
+    for sector, assets in sorted(network.by_sector().items()):
+        kinds = sorted({a.kind for a in assets})
+        risk_categories: list[RiskCategory] = []
+        for kind, weight in zip(kinds, method.equal_weights(len(kinds))):
+            members = [a for a in assets if a.kind == kind]
+            idx = [network.index(a.id) for a in members]
+
+            exposed_share = float(field.wet_mask[idx].mean())
+            mean_vulnerability = float(np.mean(vulnerability[idx]))
+
+            risk_categories.append(
+                RiskCategory(
+                    name=kind,
+                    exposed_element=kind,
+                    exposure_indicators=[
+                        WeightedIndicator(
+                            "share of units within the flood footprint",
+                            exposed_share,
+                            1.0,
+                        )
+                    ],
+                    vulnerability_indicators=[
+                        WeightedIndicator(vulnerability_label, mean_vulnerability, 1.0)
+                    ],
+                    weight=weight,
+                )
+            )
+        macro_categories.append(
+            MacroCategory(name=sector, risk_categories=risk_categories)
+        )
+
+    for mc, weight in zip(
+        macro_categories, method.equal_weights(len(macro_categories))
+    ):
+        mc.weight = weight
+
+    # Sector-level exposure is reported for context; the Risk Category values
+    # above are what feed equation (5).
+    _ = exposure_by_sector
+
+    issue = Issue(
+        name=issue_name,
+        hazard_indicators=[WeightedIndicator("runoff depth", hv, 1.0)],
+        macro_categories=macro_categories,
+        weight=1.0,
+    )
+    return Assessment(name=f"{issue_name} assessment", issues=[issue])
+
+
+@dataclass
+class ComparisonResult:
+    """Baseline against cascade-aware, for one event."""
+
+    event: RainfallEvent
+    field: FloodField
+    baseline: Assessment
+    cascade: Assessment
+    propagation: net.PropagationResult
+    bands: dict[str, np.ndarray]
+
+    def table(self) -> list[dict]:
+        base = self.baseline.disaggregated()
+        casc = self.cascade.disaggregated()
+        rows = []
+        for key in base:
+            b, c = base[key], casc[key]
+            rows.append(
+                {
+                    "entity": key,
+                    "published_method": b,
+                    "cascade_aware": c,
+                    "absolute_change": c - b,
+                    "relative_change_pct": (c - b) / b * 100.0 if b else float("nan"),
+                }
+            )
+        return rows
+
+
+def compare(
+    network: AssetNetwork,
+    event: RainfallEvent,
+    n_confidence_samples: int = 400,
+    seed: int = 0,
+) -> ComparisonResult:
+    """Run the published method and the cascade extension on one event."""
+    field = hydrology.flood_field(network, event)
+    direct = hydrology.direct_failure_probability(network, field)
+    propagation = net.propagate(network, direct)
+    if not propagation.converged:
+        raise RuntimeError(
+            f"cascade propagation did not converge in {propagation.iterations} "
+            f"iterations"
+        )
+    bands = net.propagate_with_confidence_bands(
+        network, direct, n_samples=n_confidence_samples, seed=seed
+    )
+
+    return ComparisonResult(
+        event=event,
+        field=field,
+        baseline=build_assessment(
+            network, field, direct, "direct physical susceptibility"
+        ),
+        cascade=build_assessment(
+            network, field, propagation.service_loss, "service loss including cascade"
+        ),
+        propagation=propagation,
+        bands=bands,
+    )
+
+
+@dataclass
+class AntecedentResult:
+    """The same storm under different antecedent soil moisture."""
+
+    rows: list[dict]
+
+    def spread(self) -> dict[str, float]:
+        risks = [r["cascade_overall_risk"] for r in self.rows]
+        return {
+            "min": min(risks),
+            "max": max(risks),
+            "ratio": max(risks) / min(risks) if min(risks) > 0 else float("inf"),
+        }
+
+
+def antecedent_sweep(
+    network: AssetNetwork,
+    depth_mm: float = 62.0,
+    duration_h: float = 6.0,
+    moistures: tuple[float, ...] = (0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95),
+) -> AntecedentResult:
+    """Hold the storm fixed and vary only the antecedent soil moisture.
+
+    Every row is the same rainfall over the same city. What differs is how
+    much of it runs off, which changes the footprint, which changes both the
+    Hazard Value and the set of assets inside it.
+    """
+    rows = []
+    for sm in moistures:
+        event = RainfallEvent(
+            name=f"62mm/6h at SM={sm:.2f}",
+            depth_mm=depth_mm,
+            duration_h=duration_h,
+            soil_moisture=sm,
+        )
+        field = hydrology.flood_field(network, event)
+        direct = hydrology.direct_failure_probability(network, field)
+        service = net.propagate(network, direct).service_loss
+
+        baseline = build_assessment(network, field, direct, "direct")
+        cascade = build_assessment(network, field, service, "service loss")
+
+        rows.append(
+            {
+                "soil_moisture": sm,
+                "curve_number": field.curve_number,
+                "runoff_fraction": field.runoff_fraction,
+                "runoff_mm": field.runoff_mm,
+                "hazard_value": hydrology.hazard_value(field),
+                "assets_in_footprint": int(field.wet_mask.sum()),
+                "baseline_overall_risk": baseline.overall_risk_value(),
+                "cascade_overall_risk": cascade.overall_risk_value(),
+            }
+        )
+    return AntecedentResult(rows=rows)
+
+
+@dataclass
+class InterventionResult:
+    """Two hardening strategies, scored with equations (14) and (18)."""
+
+    baseline_risk: float
+    rows: list[dict]
+    targeted_assets: dict[str, list[str]]
+
+
+def compare_interventions(
+    network: AssetNetwork, event: RainfallEvent, budget: int = 8
+) -> InterventionResult:
+    """Harden `budget` assets, chosen two ways, and score both.
+
+    Strategy A ranks by direct failure probability: the assets most likely to
+    be damaged. That is the ranking available from the published method,
+    which assesses each element independently.
+
+    Strategy B ranks by counterfactual criticality scored one asset at a
+    time, and is included because it is the obvious way to use a dependency
+    graph and it is not the right one -- the individual effects overlap, so
+    the top k individually is not the best set of k.
+
+    Strategy C selects greedily, re-scoring after every pick.
+
+    All three are scored with the method's own response-effectiveness
+    equations, so the comparison is made in the published framework rather
+    than in one invented for the purpose.
+    """
+    field = hydrology.flood_field(network, event)
+    direct = hydrology.direct_failure_probability(network, field)
+    service = net.propagate(network, direct).service_loss
+
+    baseline_assessment = build_assessment(network, field, service, "service loss")
+    rv_t0 = baseline_assessment.overall_risk_value()
+    total_loss_t0 = float(service.sum())
+
+    ids = network.ids()
+    by_direct = [ids[i] for i in np.argsort(direct)[::-1][:budget]]
+    criticality = net.counterfactual_criticality(network, direct)
+    by_criticality = list(criticality)[:budget]
+    by_greedy = net.greedy_hardening_set(network, direct, budget)
+
+    rows = []
+    for label, targets in (
+        ("most likely to fail", by_direct),
+        ("criticality, ranked", by_criticality),
+        ("criticality, greedy", by_greedy),
+    ):
+        hardened = direct.copy()
+        for asset_id in targets:
+            hardened[network.index(asset_id)] = 0.0
+        service_after = net.propagate(network, hardened).service_loss
+        rv_t1 = build_assessment(
+            network, field, service_after, "service loss"
+        ).overall_risk_value()
+
+        rows.append(
+            {
+                "strategy": label,
+                "risk_t0": rv_t0,
+                "risk_t1": rv_t1,
+                "response_effectiveness": method.response_effectiveness(rv_t0, rv_t1),
+                "relative_pct": method.relative_response_effectiveness(rv_t0, rv_t1),
+                "residual_risk": method.residual_risk(rv_t1),
+                "assets_hardened": len(targets),
+                "total_service_loss_before": total_loss_t0,
+                "total_service_loss_after": float(service_after.sum()),
+                "service_loss_removed": total_loss_t0 - float(service_after.sum()),
+            }
+        )
+
+    return InterventionResult(
+        baseline_risk=rv_t0,
+        rows=rows,
+        targeted_assets={
+            "most likely to fail": by_direct,
+            "criticality, ranked": by_criticality,
+            "criticality, greedy": by_greedy,
+        },
+    )

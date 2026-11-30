@@ -333,3 +333,92 @@ class TestAssessment:
         assert "UNAVAILABLE" in text
         assert "Annex D" in text
         assert "coverage 1/2" in text
+
+
+class TestB91V5TravelTimes:
+    """Annex D B9.1.v5, travel times for aid.
+
+    The Annex's assessment methodology is one line and does not say whether
+    the network is the dry one or the flooded one. These tests pin both
+    readings, because they give different answers and only one of them is
+    about floods.
+    """
+
+    @pytest.fixture
+    def corridor(self):
+        # hq -- a -- b -- c, with one bypass from hq to b.
+        return RoadNetwork([
+            seg("hq-a", "hq", "a", 1000.0),
+            seg("a-b", "a", "b", 1000.0, elevation=LOW),
+            seg("b-c", "b", "c", 1000.0),
+            seg("bypass", "hq", "b", 5000.0),
+        ])
+
+    def test_dry_network_takes_the_direct_route(self, corridor):
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        avg, per = b9_1_v5_travel_time_minutes(corridor, ["b"], "hq", None)
+        # 2000 m at 25 km/h = 4.8 minutes.
+        assert avg == pytest.approx(4.8)
+        assert per == [("b", pytest.approx(4.8))]
+
+    def test_flooding_forces_the_longer_bypass(self, corridor):
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        avg, _ = b9_1_v5_travel_time_minutes(corridor, ["b"], "hq", 20.0)
+        # 5000 m bypass at 25 km/h = 12 minutes.
+        assert avg == pytest.approx(12.0)
+
+    def test_flooded_reading_is_worse_than_dry(self, corridor):
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        dry, _ = b9_1_v5_travel_time_minutes(corridor, ["b", "c"], "hq", None)
+        wet, _ = b9_1_v5_travel_time_minutes(corridor, ["b", "c"], "hq", 20.0)
+        assert wet > dry
+
+    def test_an_unreachable_origin_makes_the_average_undefined(self):
+        """The case the indicator exists to catch.
+
+        A district cut off from the headquarters does not have a long travel
+        time. Substituting a large number would let it average away against
+        reachable districts and hide the only result that matters.
+        """
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        net = RoadNetwork([
+            seg("near", "hq", "a", 1000.0),
+            seg("bridge", "a", "island", 1000.0, elevation=LOW),
+        ])
+        avg, per = b9_1_v5_travel_time_minutes(net, ["a", "island"], "hq", 20.0)
+        assert avg is None
+        assert dict(per)["island"] is None
+        assert dict(per)["a"] is not None
+
+    def test_speed_must_be_positive(self, corridor):
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        with pytest.raises(ValueError, match="speed"):
+            b9_1_v5_travel_time_minutes(corridor, ["b"], "hq", None, speed_kmh=0)
+
+    def test_no_origins_rejected(self, corridor):
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        with pytest.raises(ValueError, match="inhabited centre"):
+            b9_1_v5_travel_time_minutes(corridor, [], "hq", None)
+
+    def test_one_graph_implementation_serves_three_annex_d_indicators(self):
+        """B2.4.v2, B2.1.v4 and B9.1.v5 all reduce to the same search.
+
+        Three indicators, in three different Key Risk Categories, each
+        specified by Annex D without a computational procedure, all answered
+        by removing flooded segments and running a shortest-path search.
+        """
+        from rbe_cascade.roads import b9_1_v5_travel_time_minutes
+
+        grid = synthetic_grid()
+        assert b2_4_v2_no_alternative_share(grid, 34.0) > 0
+        assert b2_1_v4_redundancy_share(grid, 34.0) < 100
+        avg, per = b9_1_v5_travel_time_minutes(
+            grid, ["n0-11", "n11-11"], "n0-0", None
+        )
+        assert avg is not None and avg > 0

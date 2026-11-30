@@ -362,3 +362,54 @@ def synthetic_grid(
                     )
                 )
     return RoadNetwork(segments=segments)
+
+
+def b9_1_v5_travel_time_minutes(
+    network: RoadNetwork,
+    origins: list[str],
+    headquarters: str,
+    flood_level_m: float | None = None,
+    speed_kmh: float = DEFAULT_SPEED_KMH,
+) -> tuple[float | None, list[tuple[str, float | None]]]:
+    """Annex D B9.1.v5, "Travel times for aid", in minutes. Lower is better.
+
+    Average travel time between the inhabited centre of the investigated area
+    and the civil protection headquarters.
+
+    The Annex gives one line of assessment methodology -- average the travel
+    times -- and does not say under what network conditions. That omission
+    matters more here than anywhere else in Table D.2, because this indicator
+    sits in a flood Key Risk Category and describes getting help to people
+    during a flood. Computed on the dry network it is a property of the road
+    layout and barely moves. Computed with flooded segments removed it is the
+    thing the criterion is plainly about, and it can be unbounded, because an
+    origin can be cut off entirely.
+
+    Both are offered: pass `flood_level_m=None` for the dry network, or a
+    level for the flooded one. An origin with no surviving route returns None
+    for itself and makes the average None, because an unreachable district
+    does not have a long travel time, it has no travel time, and averaging it
+    away as a large number would hide exactly the case the indicator exists
+    to catch.
+
+    Returns:
+        (average minutes or None, per-origin [(origin, minutes or None)]).
+    """
+    if speed_kmh <= 0:
+        raise ValueError("speed must be positive")
+    if not origins:
+        raise ValueError("at least one inhabited centre is required")
+    metres_per_minute = speed_kmh * 1000.0 / 60.0
+    excluded = network.flooded(flood_level_m) if flood_level_m is not None else set()
+
+    per_origin: list[tuple[str, float | None]] = []
+    for origin in origins:
+        distance = network.shortest_path_length_m(origin, headquarters, excluded)
+        per_origin.append(
+            (origin, None if distance is None else distance / metres_per_minute)
+        )
+
+    times = [t for _, t in per_origin]
+    if any(t is None for t in times):
+        return None, per_origin
+    return float(sum(times) / len(times)), per_origin

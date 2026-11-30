@@ -36,6 +36,28 @@ everything in the second is the proposed extension.
 Weight constraints (0 <= w <= 1, summing to 1) are enforced once in
 `method.aggregate_weighted` and tested in `TestWeights`.
 
+## Annex D — reference criteria and indicators
+
+Table D.2 (Floods), Key Risk Category B2.4 "Damage risk for road transport
+network". Codes, criterion names, units and directions of performance are
+as printed; the computation rules follow the Assessment methodology column.
+
+| Code | Criterion | Unit | Dir | Implementation | Tests |
+|---|---|---|---|---|---|
+| B2.4.v1 | Road Foundation Stability and Design | % | LIB | Declared, reported unavailable | `test_vulnerability_coverage_reports_the_missing_indicator` |
+| B2.4.v2 | Alternative Routes for Critical Connections | % | LIB | `roads.b2_4_v2_no_alternative_share` | `TestB24V2`, `TestAlternativeRoutes` |
+| B2.4-e1 | Length of road transportation network | m/km² | LIB | `roads.b2_4_e1_network_density` | `TestExposureIndicators` |
+| B2.4-e2 | Elevation of Infrastructure | % | LIB | `roads.b2_4_e2_low_lying_share` | `TestExposureIndicators` |
+| B2.1.v4 | Operational Redundancy and Resilience | % | HIB | `roads.b2_1_v4_redundancy_share` | `test_b2_1_v4_is_the_complement` |
+
+B2.1.v4 belongs to a different Key Risk Category (public transit) and is
+implemented because it is the same computation as B2.4.v2 with the opposite
+direction of performance; normalising the wrong one inverts the result.
+
+Assembly into a Risk Category is `annex_d.assess_b2_4`, and the departures
+from the published text are enumerated in `annex_d.DEVIATIONS` and printed
+on every run.
+
 ## Extension — not in the CWA
 
 | Concept | Implementation | Tests |

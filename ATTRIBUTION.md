@@ -27,6 +27,14 @@ Taken from that document and implemented here without alteration:
   Criteria and Indicators (§4.3.2)
 - the Urban Sector list used for the synthetic city's Macro Categories
   (§3.26)
+- Annex D Table D.2, Key Risk Category B2.4 "Damage risk for road transport
+  network": the indicator codes, criterion names, indicator definitions,
+  units, directions of performance and computation rules, together with
+  B2.1.v4 from the public-transit category. These are the CWA's indicators,
+  not mine. The computational procedure for them -- the graph search, the
+  detour tolerance, the handling of an unavailable indicator -- is mine,
+  because Annex D specifies what to measure and not how to compute it.
+  Departures from the published text are listed in `annex_d.DEVIATIONS`.
 
 The RBE Method is itself an evolution of the SBE Method developed by iiSBE
 International, and aligns with the IPCC AR5/AR6 risk concept and with

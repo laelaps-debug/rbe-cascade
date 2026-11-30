@@ -198,3 +198,49 @@ def plot_interventions(result: InterventionResult, out: Path) -> Path:
     fig.savefig(out, dpi=140)
     plt.close(fig)
     return out
+
+
+def plot_annex_d(table, out: Path) -> Path:
+    """Annex D B2.4 indicators and the Risk Value across flood levels.
+
+    The step shape is the subject of the figure, not a defect in it: a
+    connectivity indicator has no gradient to plot, so the steps are drawn
+    as steps rather than smoothed by a line through their midpoints.
+    """
+    levels = table["flood_level_m"]
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+
+    ax1.step(levels, table["B2.4.v2_pct"], where="post", color="#8c2f39",
+             linewidth=2, label="B2.4.v2 — critical length with no alternative")
+    ax1.step(levels, table["B2.4-e2_pct"], where="post", color="#30638e",
+             linewidth=2, linestyle="--",
+             label="B2.4-e2 — road length at or below benchmark")
+    ax1.set_ylabel("per cent  (both LIB)")
+    ax1.set_ylim(-3, 103)
+    ax1.legend(frameon=False, fontsize=9)
+    ax1.grid(linestyle="--", linewidth=0.3, alpha=0.6)
+    ax1.set_title("CWA 18284 Annex D B2.4 — road transport network, as specified")
+
+    ax2.step(levels, table["exposure_value"], where="post", color="#4f772d",
+             linewidth=2, label="Exposure Value (eq 5)")
+    ax2.step(levels, table["vulnerability_value"], where="post", color="#8c2f39",
+             linewidth=2, label="Vulnerability Value (eq 6)")
+    ax2.step(levels, table["risk_value_at_hv_0.6"], where="post", color="#1d1d1d",
+             linewidth=2.4, label="Risk Value (eq 7), HV held at 0.6")
+    ax2.set_xlabel("flood elevation benchmark [m]")
+    ax2.set_ylabel("normalised [0, 1]")
+    ax2.set_ylim(-0.03, 1.03)
+    ax2.legend(frameon=False, fontsize=9)
+    ax2.grid(linestyle="--", linewidth=0.3, alpha=0.6)
+
+    coverage = float(table["vulnerability_coverage"].iloc[0])
+    fig.text(0.013, 0.012,
+             f"Vulnerability from {coverage:.0%} of specified indicators "
+             f"(B2.4.v1 needs a condition survey). Benchmarks are "
+             f"contextualisation choices, not CWA values.",
+             fontsize=7.5, color="#555")
+    fig.tight_layout(rect=[0, 0.03, 1, 1])
+    _note(fig)
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    return out

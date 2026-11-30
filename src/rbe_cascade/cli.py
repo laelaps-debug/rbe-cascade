@@ -47,6 +47,13 @@ def main(argv: list[str] | None = None) -> int:
         help="where fetched records and elevations are cached",
     )
     parser.add_argument(
+        "--annex-d", action="store_true",
+        help=(
+            "assess CWA 18284 Annex D Key Risk Category B2.4 (road transport "
+            "network) with a sensitivity sweep over flood level"
+        ),
+    )
+    parser.add_argument(
         "--diagnose", action="store_true",
         help=(
             "report each source's live schema and record counts without "
@@ -72,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.diagnose:
         return _diagnose(args)
+
+    if args.annex_d:
+        return _annex_d(args)
 
     if args.city == "paris":
         from .paris import SEINE_CORRIDOR, BoundingBox, build_paris_network
@@ -164,6 +174,80 @@ def main(argv: list[str] | None = None) -> int:
         plotting.plot_interventions(interventions, out / "interventions.png"),
     ]
     print(f"\nwrote {len(figures)} figures and 3 tables to {out}/")
+    return 0
+
+
+def _annex_d(args) -> int:
+    """Assess Annex D B2.4 across a range of flood levels.
+
+    A sweep rather than a single scenario, because B2.4.v2 does not respond
+    smoothly: redundancy fails in jumps, so a lone flood level can land
+    either side of a cliff and look like a precise answer.
+    """
+    import numpy as np
+
+    from .annex_d import DEVIATIONS, assess_b2_4
+    from .method import risk_value
+    from .plotting import plot_annex_d
+    from .roads import synthetic_grid
+
+    out = args.outputs
+    out.mkdir(parents=True, exist_ok=True)
+
+    roads = synthetic_grid()
+    # Urban area of the grid's own footprint, for the B2.4-e1 denominator.
+    span_km = 11 * 300.0 / 1000.0
+    urban_area_km2 = span_km**2
+
+    print("CWA 18284:2026 Annex D, Table D.2 (Floods)")
+    print("Key Risk Category B2.4 — Damage risk for road transport network\n")
+    print(f"road network: {len(roads.segments)} segments, "
+          f"{roads.total_length_m / 1000:.1f} km over {urban_area_km2:.1f} km²")
+    print(f"critical connections: {len(roads.critical_segments())} segments, "
+          f"{roads.critical_length_m() / 1000:.1f} km")
+
+    levels = np.arange(29.5, 43.5, 0.5)
+    rows = []
+    for level in levels:
+        assessment = assess_b2_4(roads, float(level), urban_area_km2)
+        category = assessment.risk_category()
+        raw = {r.code: r.raw for r in
+               assessment.exposure.results + assessment.vulnerability.results}
+        ev = category.exposure_value()
+        vv = category.vulnerability_value()
+        rows.append({
+            "flood_level_m": float(level),
+            "B2.4.v2_pct": raw["B2.4.v2"],
+            "B2.4-e1_m_per_km2": raw["B2.4-e1"],
+            "B2.4-e2_pct": raw["B2.4-e2"],
+            "exposure_value": ev,
+            "vulnerability_value": vv,
+            "vulnerability_coverage": assessment.vulnerability.coverage,
+            "risk_value_at_hv_0.6": risk_value(0.6, ev, vv),
+        })
+
+    table = pd.DataFrame(rows)
+    table.to_csv(out / "annex_d_b2_4.csv", index=False)
+
+    mid = assess_b2_4(roads, 34.5, urban_area_km2)
+    print()
+    print(mid.report())
+
+    jumps = table["B2.4.v2_pct"].diff().abs()
+    biggest = int(jumps.idxmax())
+    print(f"largest single-step change in B2.4.v2: "
+          f"{jumps[biggest]:.1f} percentage points for a "
+          f"{levels[1] - levels[0]:.1f} m rise in flood level, at "
+          f"{table['flood_level_m'][biggest]:.1f} m.")
+    print("B2.4.v2 is a connectivity indicator, so it steps rather than "
+          "slopes. A single flood level is not a safe basis for it.")
+
+    print("\nDeviations from the published text:")
+    for note in DEVIATIONS:
+        print(f"  - {note}")
+
+    figure = plot_annex_d(table, out / "annex_d_b2_4.png")
+    print(f"\nwrote {figure.name} and annex_d_b2_4.csv to {out}/")
     return 0
 
 

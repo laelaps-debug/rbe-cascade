@@ -20,7 +20,7 @@ rbe-cascade                 # synthetic city, no network, no credentials
 rbe-cascade --city paris    # Ville de Paris open data
 ```
 
-178 tests, all on inputs whose correct answer can be worked out by hand.
+232 tests, all on inputs whose correct answer can be worked out by hand.
 
 ## Running on Paris
 
@@ -194,6 +194,59 @@ one implemented in `greedy_hardening_set`.
 
 ---
 
+## Annex D B2.4, as specified
+
+```bash
+rbe-cascade --annex-d
+```
+
+![Annex D B2.4](outputs/annex_d_b2_4.png)
+
+Everything above this section uses indicators of my own choosing. This one
+does not. **B2.4 "Damage risk for road transport network"** is implemented
+from CWA 18284:2026 Annex D, Table D.2 (Floods) — its four indicator codes,
+criterion names, units, directions of performance and computation rules are
+the published ones.
+
+| Code | Criterion | Unit | Dir | Status |
+|---|---|---|---|---|
+| B2.4.v1 | Road Foundation Stability and Design | % | LIB | **Unavailable** — needs a condition survey |
+| B2.4.v2 | Alternative Routes for Critical Connections | % | LIB | Computed |
+| B2.4-e1 | Length of road transportation network | m/km² | LIB | Computed |
+| B2.4-e2 | Elevation of Infrastructure | % | LIB | Computed |
+
+**Why this one.** B2.4.v2 carries a `.v` code, so Annex D classifies it as
+**vulnerability** — and it is computed by removing flooded segments from a
+road graph and testing whether a critical connection survives within a
+detour tolerance. That is a flood-conditioned network-topology property,
+placed by the published method in the vulnerability term.
+
+That settles an objection against the cascade extension that would otherwise
+have to be argued: putting a topology property derived under a given flood
+into `VV` is not a liberty taken here, it is what the CWA does in its own
+reference indicators. `network.py` computes the same species of quantity
+over a dependency graph instead of a road graph.
+
+**What the figure shows.** B2.4.v2 steps rather than slopes. The largest
+single step is **63.6 percentage points for a 0.5 m rise in flood level**,
+which carries the Risk Value from 0.00 to 0.52. Connectivity has no
+gradient: a network either keeps a route or loses it. Anything built on this
+indicator needs a sweep over flood level, and a single design scenario will
+land arbitrarily on one side of a cliff. Annex D says nothing about this.
+
+**Three things in it are not from the CWA**, and the code says so wherever
+they appear (`annex_d.DEVIATIONS`, printed on every run):
+
+- Annex D's Benchmarks column is empty for B2.4. The benchmarks used are
+  contextualisation choices under §5.2.7. The exposure curve in the figure
+  flattens above 34.5 m purely because `B2.4-e2`'s critical benchmark is set
+  at 33% — change that number and the shape changes.
+- Table D.2 gives the code `B2.4-e1` to two different indicators. The
+  duplicate is in the published text; the elevation one is reported here as
+  `B2.4-e2`.
+- The detour tolerance is given in minutes, and converting a detour length
+  into minutes needs a speed, which Annex D does not supply. 25 km/h is used.
+
 ## The finding worth arguing about
 
 Weighted-mean aggregation dilutes concentrated failure, and the method says so
@@ -238,11 +291,13 @@ src/rbe_cascade/
   method.py      §4.4-4.7 — equations (4)-(23), the assessment hierarchy
   network.py     EXTENSION — dependency graph, propagation, greedy selection
   hydrology.py   EXTENSION — antecedent moisture, runoff, per-asset depth
+  roads.py       ANNEX D — road connectivity, B2.4.v2 / B2.1.v4 / B2.4-e1 / B2.4-e2
+  annex_d.py     ANNEX D — Key Risk Category B2.4 specification and assessment
   synthetic.py   the invented city
   paris.py       Ville de Paris open data: fetch, reproject, infer topology
   pipeline.py    assembles assessments, runs the three comparisons
   plotting.py    figures
-tests/           178 tests
+tests/           232 tests
 docs/            clause-by-clause mapping
 outputs/         committed figures and tables
 ```
@@ -259,10 +314,15 @@ outputs/         committed figures and tables
 - **Dependency strengths are assumed, not calibrated.** Calibrating `c(j,i)`
   needs observed service-loss events, which are rare and poorly recorded.
   This is the binding constraint on doing the same thing with real data.
-- **Annexes D and E of the CWA were not consulted.** They hold the Key Risk
-  Categories with their reference criteria and indicators. Whether the
-  indicators here duplicate or complement those is an open question and the
-  first thing to check before taking this further.
+- **One Annex D Key Risk Category is implemented; the rest are not.** B2.4 is
+  done from the published specification (see above). Annex D Table D.2 also
+  defines B1 Buildings and B8 Health for floods, and Annexes C and E cover
+  further sectors and the building scale. The cascade work in
+  `network.py` remains an extension rather than a specified indicator.
+- **B2.4.v1 is never computed.** Road foundation stability needs an
+  engineering condition survey that no open dataset carries, so the
+  Vulnerability Value for B2.4 rests on one of its two specified indicators.
+  Every result reports that coverage.
 - Risk Categories are equally weighted within each Macro Category. A real
   contextualisation (§5.2.9) would set weights from local priorities.
 - Cascade is modelled as instantaneous. Restoration sequencing, crew

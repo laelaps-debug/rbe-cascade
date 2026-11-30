@@ -262,8 +262,65 @@ def fetch_records(
     return records
 
 
+#: Every outbound host this module touches, with what it is used for. Printed
+#: by the CLI before any network mode runs, so that the set of things being
+#: contacted is visible without reading the source or a packet capture.
+SOURCE_MANIFEST: tuple[dict[str, str], ...] = (
+    {
+        "host": "opendata.paris.fr",
+        "endpoint": f"{PARIS_API}/{LIGHTING_DATASET}/records",
+        "dataset": LIGHTING_DATASET,
+        "title": "Eclairage public (street lighting)",
+        "publisher": "Ville de Paris",
+        "licence": "ODbL — share-alike on derived databases",
+        "used_for": "exposed elements: one row per lamp, with id and position",
+    },
+    {
+        "host": "opendata.paris.fr",
+        "endpoint": f"{PARIS_API}/{SIGNALS_DATASET}/records",
+        "dataset": SIGNALS_DATASET,
+        "title": "Signalisation lumineuse tricolore (traffic signals)",
+        "publisher": "Ville de Paris",
+        "licence": "ODbL — share-alike on derived databases",
+        "used_for": "exposed elements in a second Urban Sector",
+    },
+    {
+        "host": "opendata.enedis.fr",
+        "endpoint": f"{ENEDIS_API}/{SUBSTATION_DATASET}/records",
+        "dataset": SUBSTATION_DATASET,
+        "title": "Postes électriques HTA/BT (distribution substations)",
+        "publisher": "Enedis",
+        "licence": "Licence Ouverte 2.0 — indicative, not for DT-DICT",
+        "used_for": "roots of the dependency graph; without them it is 2 tiers",
+    },
+    {
+        "host": "data.geopf.fr",
+        "endpoint": IGN_ELEVATION_API,
+        "dataset": "ign_rge_alti_wld",
+        "title": "RGE ALTI / LiDAR HD elevation",
+        "publisher": "IGN",
+        "licence": "Licence Ouverte 2.0",
+        "used_for": "ground height per asset; the whole hazard side rests on it",
+    },
+)
+
+
+def describe_sources() -> str:
+    """The outbound host list, for printing before a network run."""
+    lines = ["Outbound hosts and datasets this run may contact:"]
+    for entry in SOURCE_MANIFEST:
+        lines.append(f"  {entry['host']}  →  {entry['dataset']}")
+        lines.append(f"      {entry['title']}  [{entry['publisher']}]")
+        lines.append(f"      licence: {entry['licence']}")
+        lines.append(f"      used for: {entry['used_for']}")
+    lines.append("  No other host is contacted. Run with -v to log every "
+                 "request URL.")
+    return "\n".join(lines)
+
+
 def _get_json(url: str, retries: int = 3) -> dict:
     host = urllib.parse.urlparse(url).netloc
+    log.debug("GET %s", url)
     last: Exception | None = None
     for attempt in range(retries):
         try:

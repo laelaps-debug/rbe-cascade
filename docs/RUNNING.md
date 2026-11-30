@@ -104,3 +104,44 @@ The run prints `CASCADE IS INERT` and explains why, rather than leaving a
 table of zeros to be misread as a finding. `docs/ACTIVATION_PLAN.md` §5 has
 the fallbacks in order. The first one to try is a smaller group size, which
 is a one-line change and triples the cabinet count.
+
+## Confirming what the code contacts
+
+Every network mode prints its source manifest before doing anything:
+
+```
+Outbound hosts and datasets this run may contact:
+  opendata.paris.fr  →  eclairage-public
+      Eclairage public (street lighting)  [Ville de Paris]
+      licence: ODbL — share-alike on derived databases
+      used for: exposed elements: one row per lamp, with id and position
+  ...
+  No other host is contacted. Run with -v to log every request URL.
+```
+
+Add `-v` to log each request as it is made:
+
+```
+DEBUG rbe_cascade.paris: GET https://opendata.paris.fr/api/explore/v2.1/
+      catalog/datasets/eclairage-public/records?limit=100&offset=0
+```
+
+Three hosts, four datasets, and nothing else:
+
+| Host | Endpoint | Dataset | For |
+|---|---|---|---|
+| `opendata.paris.fr` | `/api/explore/v2.1/catalog/datasets/{id}/records` | `eclairage-public` | Street lighting — the exposed elements |
+| `opendata.paris.fr` | same | `signalisation-tricolore` | Traffic signals — a second Urban Sector |
+| `opendata.enedis.fr` | `/api/explore/v2.1/catalog/datasets/{id}/records` | `poste-electrique` | HTA/BT substations — the graph's roots |
+| `data.geopf.fr` | `/altimetrie/1.0/calcul/alti/rest/elevation.json` | `ign_rge_alti_wld` | Ground height per asset |
+
+`fetch_records` also calls each Opendatasoft portal's catalog endpoint
+(`.../catalog/datasets?where=search(...)`) in two situations: to resolve
+which column holds a dataset's geometry, and to list candidate datasets when
+one returns nothing. Same two hosts, no new ones.
+
+None of these needs a key, a token or an account. To verify that
+independently, the manifest is generated from `paris.SOURCE_MANIFEST` and
+every request goes through the single function `paris._get_json`, so
+`grep -n "urlopen\|_get_json" src/rbe_cascade/paris.py` shows every outbound
+call site in the package.

@@ -84,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--budget", type=int, default=8,
                         help="assets hardened in the intervention comparison")
+    parser.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="log every outbound request URL, so what is contacted is visible",
+    )
     parser.add_argument("--seed", type=int, default=20261128)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
     parser.add_argument("--samples", type=int, default=400,
@@ -92,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
 
     out = args.outputs
     out.mkdir(parents=True, exist_ok=True)
+
+    if args.diagnose or args.find_area or args.city == "paris":
+        from .paris import describe_sources
+        print(describe_sources())
+        print()
 
     if args.diagnose:
         return _diagnose(args)
@@ -112,8 +121,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.city == "paris":
         from .paris import SEINE_CORRIDOR, BoundingBox, build_paris_network
 
-        logging.basicConfig(level=logging.INFO,
-                            format="%(levelname)s %(name)s: %(message)s")
+        logging.basicConfig(
+            level=logging.DEBUG if args.verbose else logging.INFO,
+            format="%(levelname)s %(name)s: %(message)s",
+            force=True,
+        )
         bbox = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
         print(f"fetching Ville de Paris open data for {bbox}")
         city = build_paris_network(
@@ -227,7 +239,11 @@ def _find_area(args) -> int:
         lamps_to_assets,
     )
 
-    logging.basicConfig(level=logging.WARNING)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
     outer = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
     n = max(1, args.tiles)
     cache_dir = args.cache_dir
@@ -428,7 +444,11 @@ def _diagnose(args) -> int:
         search_catalog,
     )
 
-    logging.basicConfig(level=logging.WARNING)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
     bbox = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
     sources = [
         ("Ville de Paris · lighting", LIGHTING_DATASET, PARIS_API),

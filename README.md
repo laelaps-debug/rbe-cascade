@@ -22,6 +22,13 @@ rbe-cascade --city paris    # Ville de Paris open data
 
 232 tests, all on inputs whose correct answer can be worked out by hand.
 
+## Running it
+
+`docs/RUNNING.md` has every mode, in the order to try them. The short
+version: `rbe-cascade` needs nothing, `rbe-cascade --diagnose` settles the
+data sources, `rbe-cascade --find-area` picks a study area, and
+`rbe-cascade --city paris --bbox ...` runs the model on it.
+
 ## Running on Paris
 
 `--city paris` pulls the Ville de Paris "Eclairage public" and

@@ -47,6 +47,22 @@ def main(argv: list[str] | None = None) -> int:
         help="where fetched records and elevations are cached",
     )
     parser.add_argument(
+        "--find-area", action="store_true",
+        help=(
+            "step A1 of docs/ACTIVATION_PLAN.md: tile --bbox into candidate "
+            "study areas, score each on elevation relief, and print the ones "
+            "where a flood could actually activate the cascade"
+        ),
+    )
+    parser.add_argument(
+        "--tiles", type=int, default=4,
+        help="--find-area: split the bounding box into N x N candidates",
+    )
+    parser.add_argument(
+        "--sample", type=int, default=120,
+        help="--find-area: assets sampled per candidate tile",
+    )
+    parser.add_argument(
         "--annex-d", action="store_true",
         help=(
             "assess CWA 18284 Annex D Key Risk Category B2.4 (road transport "
@@ -80,7 +96,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.diagnose:
         return _diagnose(args)
 
+    if args.find_area:
+        return _find_area(args)
+
     if args.annex_d:
+        if args.city == "paris":
+            parser.error(
+                "--annex-d and --city paris cannot be combined. Annex D B2.4 "
+                "needs a ROAD network, and no Paris road dataset is wired up "
+                "yet; --annex-d always runs on the synthetic road grid. Run "
+                "the two separately."
+            )
         return _annex_d(args)
 
     if args.city == "paris":
@@ -174,6 +200,134 @@ def main(argv: list[str] | None = None) -> int:
         plotting.plot_interventions(interventions, out / "interventions.png"),
     ]
     print(f"\nwrote {len(figures)} figures and 3 tables to {out}/")
+    return 0
+
+
+def _find_area(args) -> int:
+    """Step A1: choose a study area on elevation rather than by eye.
+
+    The cascade can only activate where a plausible flood submerges an
+    upstream asset, and that needs terrain relief. A flat square floods all
+    at once or not at all under a planar fill, so it is rejected however
+    low-lying it is.
+
+    Each candidate tile is scored on two numbers from the plan: the
+    interquartile elevation spread, which must be at least 3 m, and how far
+    the 15th percentile sits below the median, which must be at least 1.5 m.
+    Survivors are ranked by 15th-percentile elevation, lowest first.
+    """
+    import numpy as np
+
+    from .paris import (
+        LIGHTING_DATASET,
+        SEINE_CORRIDOR,
+        BoundingBox,
+        attach_elevations,
+        fetch_records,
+        lamps_to_assets,
+    )
+
+    logging.basicConfig(level=logging.WARNING)
+    outer = BoundingBox(*args.bbox) if args.bbox else SEINE_CORRIDOR
+    n = max(1, args.tiles)
+    cache_dir = args.cache_dir
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    lon_edges = np.linspace(outer.lon_min, outer.lon_max, n + 1)
+    lat_edges = np.linspace(outer.lat_min, outer.lat_max, n + 1)
+
+    print(f"step A1 — study-area search inside {outer}")
+    print(f"{n}x{n} = {n * n} candidate tiles, up to {args.sample} assets each")
+    print("acceptance: IQR spread >= 3.0 m AND (median - p15) >= 1.5 m\n")
+
+    rows = []
+    for i in range(n):
+        for j in range(n):
+            tile = BoundingBox(
+                lon_min=float(lon_edges[i]), lat_min=float(lat_edges[j]),
+                lon_max=float(lon_edges[i + 1]), lat_max=float(lat_edges[j + 1]),
+            )
+            label = f"t{i}{j}"
+            try:
+                records = fetch_records(
+                    LIGHTING_DATASET, tile, max_records=args.sample,
+                    cache_dir=cache_dir,
+                )
+            except RuntimeError as exc:
+                print(f"  {label}: unreachable — {exc}")
+                continue
+
+            assets = lamps_to_assets(records, tile)
+            if len(assets) < 40:
+                print(f"  {label}: only {len(assets)} assets, skipped")
+                continue
+
+            located = attach_elevations(
+                assets, cache_path=cache_dir / "elevations.json"
+            )
+            if len(located) < 40:
+                print(f"  {label}: only {len(located)} with elevation, skipped")
+                continue
+
+            z = np.array([a.elevation for a in located])
+            p15, p25, p50, p75 = np.percentile(z, [15, 25, 50, 75])
+            spread = float(p75 - p25)
+            below = float(p50 - p15)
+            ok = spread >= 3.0 and below >= 1.5
+            rows.append({
+                "tile": label, "bbox": tile, "n": len(located),
+                "p15": float(p15), "median": float(p50),
+                "iqr_spread": spread, "median_minus_p15": below, "accept": ok,
+            })
+            print(f"  {label}: {len(located):4d} assets  "
+                  f"p15 {p15:6.2f} m  median {p50:6.2f} m  "
+                  f"IQR {spread:5.2f} m  drop {below:5.2f} m  "
+                  f"{'ACCEPT' if ok else 'reject'}")
+
+    if not rows:
+        print("\nNo tile returned usable data. Check network access and the "
+              "outer bounding box.")
+        return 1
+
+    table = pd.DataFrame([{k: v for k, v in r.items() if k != "bbox"}
+                          for r in rows])
+    out = args.outputs
+    out.mkdir(parents=True, exist_ok=True)
+    table.to_csv(out / "study_area_search.csv", index=False)
+
+    accepted = sorted(
+        [r for r in rows if r["accept"]], key=lambda r: r["p15"]
+    )
+    print()
+    if not accepted:
+        best = max(rows, key=lambda r: r["iqr_spread"])
+        print("NO TILE MEETS THE CRITERION.")
+        print(f"  Flattest-but-best was {best['tile']} with "
+              f"{best['iqr_spread']:.2f} m IQR spread "
+              f"(need 3.0) and a {best['median_minus_p15']:.2f} m drop "
+              f"to p15 (need 1.5).")
+        print("  This is the failure the plan flagged as most likely: central")
+        print("  Paris may lack the relief a planar fill needs. Options, in")
+        print("  order: widen --bbox to include more varied ground; raise")
+        print("  --tiles for a finer search; or replace the planar fill with")
+        print("  published TRI depth surfaces, which do not need relief to")
+        print("  produce a structured footprint.")
+        return 2
+
+    print(f"{len(accepted)} tile(s) accepted. Best first:\n")
+    for rank, r in enumerate(accepted[:5], start=1):
+        b = r["bbox"]
+        print(f"  {rank}. {r['tile']}  p15 {r['p15']:.2f} m  "
+              f"IQR {r['iqr_spread']:.2f} m  {r['n']} assets sampled")
+        print(f"     --bbox {b.lon_min:.4f} {b.lat_min:.4f} "
+              f"{b.lon_max:.4f} {b.lat_max:.4f}")
+
+    best = accepted[0]["bbox"]
+    print("\nNext step — fetch every asset in the winning tile and run it:")
+    print(f"  rbe-cascade --city paris --max-lamps 100000 \\")
+    print(f"      --bbox {best.lon_min:.4f} {best.lat_min:.4f} "
+          f"{best.lon_max:.4f} {best.lat_max:.4f}")
+    print(f"\nwrote study_area_search.csv to {out}/")
     return 0
 
 

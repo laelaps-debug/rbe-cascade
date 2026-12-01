@@ -23,9 +23,19 @@ def main(argv: list[str] | None = None) -> int:
             "demonstrated on a synthetic city."
         ),
     )
+    # The city list comes from `cities.CITIES` rather than being written out
+    # here, so that a command the UI prints is always a command this parser
+    # accepts. A UI that emits an invocation argparse rejects is the drift the
+    # "UI emits commands, CLI executes them" rule exists to prevent.
+    from .cities import CITIES
+
     parser.add_argument(
-        "--city", choices=("synthetic", "paris"), default="synthetic",
-        help="synthetic (no network needed) or paris (Ville de Paris open data)",
+        "--city", choices=("synthetic", *sorted(CITIES)), default="synthetic",
+        help=(
+            "synthetic (no network needed), or an open-data city. Only paris "
+            "is wired to the full pipeline; the others are fetchable and "
+            "pre-flightable via --ui"
+        ),
     )
     parser.add_argument(
         "--bbox", type=float, nargs=4, metavar=("LON_MIN", "LAT_MIN", "LON_MAX", "LAT_MAX"),
@@ -46,6 +56,14 @@ def main(argv: list[str] | None = None) -> int:
         "--cache-dir", type=Path, default=Path("data/cache"),
         help="where fetched records and elevations are cached",
     )
+    parser.add_argument(
+        "--ui", action="store_true",
+        help="serve the local web UI: map study-area picker and live pre-flight",
+    )
+    parser.add_argument("--port", type=int, default=8765,
+                        help="--ui: port to listen on (localhost only)")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="--ui: do not open a browser")
     parser.add_argument(
         "--find-area", action="store_true",
         help=(
@@ -97,6 +115,17 @@ def main(argv: list[str] | None = None) -> int:
     out = args.outputs
     out.mkdir(parents=True, exist_ok=True)
 
+    if args.ui:
+        from .server import serve
+        logging.basicConfig(
+            level=logging.DEBUG if args.verbose else logging.INFO,
+            format="%(levelname)s %(name)s: %(message)s", force=True,
+        )
+        from .paris import describe_sources
+        print(describe_sources())
+        print()
+        return serve(port=args.port, open_browser=not args.no_browser)
+
     if args.diagnose or args.find_area or args.city == "paris":
         from .paris import describe_sources
         print(describe_sources())
@@ -109,14 +138,38 @@ def main(argv: list[str] | None = None) -> int:
         return _find_area(args)
 
     if args.annex_d:
-        if args.city == "paris":
+        if args.city != "synthetic":
             parser.error(
-                "--annex-d and --city paris cannot be combined. Annex D B2.4 "
-                "needs a ROAD network, and no Paris road dataset is wired up "
+                f"--annex-d and --city {args.city} cannot be combined. Annex D "
+                "B2.4 needs a ROAD network, and no road dataset is wired up "
                 "yet; --annex-d always runs on the synthetic road grid. Run "
                 "the two separately."
             )
         return _annex_d(args)
+
+    if args.city not in ("synthetic", "paris"):
+        # Reachable because --city accepts every key in CITIES, which is what
+        # keeps the UI's printed commands valid. Say what is missing instead
+        # of running a Paris dataset identifier against another publisher.
+        from .cities import get_city
+
+        spec = get_city(args.city)
+        print(
+            f"{spec.name} is declared ({spec.protocol.value}, topology "
+            f"{spec.topology.value}, "
+            f"binding {'verified' if spec.verified else 'UNVERIFIED'}) but not "
+            f"wired to the full pipeline.\n\n"
+            f"What is missing: build_paris_network assembles substations, "
+            f"cabinets and an elevation pass using Paris dataset identifiers. "
+            f"Generalising it needs {spec.name}'s collection identifiers "
+            f"confirmed first.\n\n"
+            f"What works today for {spec.name}:\n"
+            f"  rbe-cascade --ui    then pick it, discover its collections,\n"
+            f"                      load an area and read the pre-flight\n\n"
+            f"{spec.notes}",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.city == "paris":
         from .paris import SEINE_CORRIDOR, BoundingBox, build_paris_network

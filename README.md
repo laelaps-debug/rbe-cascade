@@ -17,10 +17,11 @@ cd rbe-cascade
 pip install -e ".[dev]"
 pytest
 rbe-cascade                 # synthetic city, no network, no credentials
+rbe-cascade --ui            # local web UI: pick an area, check it, run
 rbe-cascade --city paris    # Ville de Paris open data
 ```
 
-232 tests, all on inputs whose correct answer can be worked out by hand.
+301 tests, all on inputs whose correct answer can be worked out by hand.
 
 ## Running it
 
@@ -28,6 +29,15 @@ rbe-cascade --city paris    # Ville de Paris open data
 version: `rbe-cascade` needs nothing, `rbe-cascade --diagnose` settles the
 data sources, `rbe-cascade --find-area` picks a study area, and
 `rbe-cascade --city paris --bbox ...` runs the model on it.
+
+`rbe-cascade --ui` does all four in one local page. It exists because the
+command sequence above makes you spend ten minutes fetching and running
+before you learn whether the cascade can activate on the area you picked,
+and the answer is usually no. The UI answers that first, from two sliders,
+with no network traffic — and where the answer is no, it names the setting
+that would change it, having checked that it does. Every panel prints the
+equivalent `rbe-cascade …` invocation, so the CLI stays the source of truth
+and nothing in the interface is unreproducible.
 
 ## Running on Paris
 
@@ -302,9 +312,13 @@ src/rbe_cascade/
   annex_d.py     ANNEX D — Key Risk Category B2.4 specification and assessment
   synthetic.py   the invented city
   paris.py       Ville de Paris open data: fetch, reproject, infer topology
+  cities.py      city specs, two access protocols, topology honesty flags
+  preflight.py   the activation criterion, pure: no network, no model run
+  server.py      local UI routes; calls the same functions the CLI calls
+  webui/         one page, one CDN dependency, pinned
   pipeline.py    assembles assessments, runs the three comparisons
   plotting.py    figures
-tests/           232 tests
+tests/           301 tests
 docs/            clause-by-clause mapping
 outputs/         committed figures and tables
 ```

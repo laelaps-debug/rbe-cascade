@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rbe-cascade</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  :root{
+    --bg:#f6f7f9; --surface:#fff; --surface2:#eceef2; --fg:#16202b;
+    --muted:#5a6875; --line:#cfd6de;
+    --ok:#1b7f4b; --warn:#b3690a; --bad:#a5352b; --data:#1b6ca8;
+    --sans:"IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;
+    --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  }
+  @media (prefers-color-scheme:dark){:root{
+    --bg:#11161c; --surface:#1a212a; --surface2:#232c37; --fg:#e6ebf1;
+    --muted:#96a3b1; --line:#35414f;
+    --ok:#4cc38a; --warn:#e0a24a; --bad:#e4756a; --data:#5fa8dd;
+    color-scheme:dark;
+  }}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans)}
+  header{padding:18px 20px;border-bottom:1px solid var(--line);
+    display:flex;flex-wrap:wrap;gap:14px;align-items:baseline}
+  header h1{margin:0;font-size:1.1rem;font-weight:600;letter-spacing:-.01em}
+  header .sub{color:var(--muted);font-size:.85rem}
+  main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
+    gap:16px;padding:16px;max-width:1500px;margin:0 auto}
+  @media (max-width:980px){main{grid-template-columns:1fr}}
+  section{background:var(--surface);border:1px solid var(--line);
+    border-radius:8px;padding:16px;min-width:0}
+  h2{margin:0 0 4px;font-size:.78rem;text-transform:uppercase;
+    letter-spacing:.08em;color:var(--muted);font-weight:600}
+  .hint{color:var(--muted);font-size:.82rem;margin:0 0 12px}
+  #map{height:380px;border-radius:6px;border:1px solid var(--line)}
+  button{font:inherit;font-weight:500;padding:7px 13px;border-radius:6px;
+    border:1px solid var(--line);background:var(--surface2);color:var(--fg);
+    cursor:pointer}
+  button:hover{border-color:var(--muted)}
+  button.primary{background:var(--data);color:#fff;border-color:transparent}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.mini{padding:2px 9px;font-size:.78rem;font-weight:500}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+  label{font-size:.82rem;color:var(--muted)}
+  select,input[type=text],input[type=number]{font:inherit;padding:6px 8px;
+    border:1px solid var(--line);border-radius:6px;background:var(--bg);
+    color:var(--fg)}
+  input[type=range]{flex:1;min-width:120px;accent-color:var(--data)}
+  table{width:100%;border-collapse:collapse;font-size:.84rem}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);
+    vertical-align:top}
+  th{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;
+    color:var(--muted);font-weight:500}
+  .mono,code{font-family:var(--mono);font-size:.82em}
+  .pill{display:inline-block;padding:1px 7px;border-radius:99px;
+    font-size:.7rem;font-weight:600;letter-spacing:.02em}
+  .pill.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+  .pill.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+  .pill.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+  .verdict{border-radius:8px;padding:14px;margin:12px 0;
+    border:1px solid var(--line);background:var(--surface2)}
+  .verdict.go{border-color:var(--ok)}
+  .verdict.no{border-color:var(--bad)}
+  .verdict .big{font-size:1.15rem;font-weight:600;margin-bottom:6px}
+  .verdict.go .big{color:var(--ok)}
+  .verdict.no .big{color:var(--bad)}
+  .gauge{display:grid;grid-template-columns:auto 1fr auto;gap:4px 10px;
+    align-items:center;font-size:.84rem;margin:10px 0}
+  .gauge dt{color:var(--muted)}
+  .gauge dd{margin:0;font-family:var(--mono);text-align:right}
+  .bar{height:7px;border-radius:99px;background:var(--surface);
+    border:1px solid var(--line);overflow:hidden;position:relative}
+  .bar i{position:absolute;inset:0 auto 0 0;background:var(--data)}
+  .bar b{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--bad)}
+  ul.levers{margin:8px 0 0;padding-left:18px;font-size:.84rem;color:var(--muted)}
+  ul.levers li{margin-bottom:5px}
+  .cmd{font-family:var(--mono);font-size:.78rem;background:var(--surface2);
+    border:1px solid var(--line);border-radius:6px;padding:9px 11px;
+    overflow-x:auto;white-space:pre;margin-top:10px}
+  .spin{color:var(--muted);font-size:.84rem}
+  .labels{margin:8px 0 0}
+  .labels .pill{margin-right:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>rbe-cascade</h1>
+  <span class="sub">CWA 18284:2026 risk assessment with a cascade-aware vulnerability indicator</span>
+</header>
+
+<main>
+<div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+
+  <section>
+    <h2>1 · City</h2>
+    <p class="hint">Topology is the axis that matters. A city that publishes
+      which cabinet feeds which lamp needs no inference, and its confidence
+      bands collapse.</p>
+    <div class="row">
+      <select id="city"></select>
+      <button id="discover">Ask what this service serves</button>
+    </div>
+    <div id="cityinfo"></div>
+    <div id="discovered"></div>
+  </section>
+
+  <section>
+    <h2>2 · Study area</h2>
+    <p class="hint">Tiles are scored on terrain relief, not just elevation: a
+      flat tile floods all at once or not at all under a planar fill, so it is
+      rejected however low-lying it is. Click an accepted tile to load it.</p>
+    <div id="map"></div>
+    <div class="row">
+      <label>grid <input id="tiles" type="number" min="2" max="8" value="4" style="width:60px"></label>
+      <label>sample/tile <input id="sample" type="number" min="40" max="400" step="20" value="120" style="width:72px"></label>
+      <button id="search" class="primary">Search tiles</button>
+      <span id="searchstatus" class="spin"></span>
+    </div>
+    <div id="tiletable"></div>
+  </section>
+
+</div>
+
+<div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+
+  <section>
+    <h2>3 · Pre-flight</h2>
+    <p class="hint">The cascade activates only if an asset with dependents
+      below it floods. That is knowable now, before the expensive run. Move
+      the sliders; nothing here touches the network.</p>
+    <div class="row">
+      <label style="min-width:120px">assets per cabinet <b id="gsv" class="mono">20</b></label>
+      <input id="gs" type="range" min="10" max="60" step="5" value="20">
+    </div>
+    <div class="row">
+      <label style="min-width:120px">flood covers <b id="fsv" class="mono">15%</b></label>
+      <input id="fs" type="range" min="1" max="60" step="1" value="15">
+    </div>
+    <div id="verdict"><p class="spin">Load a study area first.</p></div>
+  </section>
+
+  <section>
+    <h2>4 · Sources</h2>
+    <p class="hint">Reachable, geometry column resolved, rows inside your box.
+      Substations come from Enedis and are what give the graph its roots.</p>
+    <button id="checksrc">Check sources</button>
+    <span id="srcstatus" class="spin"></span>
+    <div id="srctable"></div>
+  </section>
+
+  <section>
+    <h2>5 · Run</h2>
+    <div class="row">
+      <label>rainfall mm <input id="rain" type="number" value="62" min="0" max="400" style="width:72px"></label>
+      <label>soil moisture <input id="sm" type="number" value="0.82" min="0" max="1" step="0.01" style="width:72px"></label>
+    </div>
+    <div class="row">
+      <button id="runsyn">Run synthetic city</button>
+      <button id="runparis" class="primary" disabled>Run loaded area</button>
+      <span id="runstatus" class="spin"></span>
+    </div>
+    <div id="results"></div>
+  </section>
+
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+let CITIES = [], CUR = null, LOADED = null, TILES = [], layers = [];
+
+// The map is a convenience, not a dependency. Leaflet comes from a CDN, and
+// a blocked CDN — an offline machine, a corporate proxy — must not take the
+// pre-flight down with it, because the pre-flight is the part that matters
+// and it needs no map at all. Everything below is written to work without a
+// map, and the tile table is clickable so an area can still be chosen.
+const HAVE_MAP = typeof L !== 'undefined';
+let map = null;
+
+if (HAVE_MAP) {
+  map = L.map('map').setView([48.845, 2.372], 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {maxZoom: 19, attribution: '© OpenStreetMap contributors'}).addTo(map);
+} else {
+  const pane = $('#map');
+  if (pane) {
+    pane.style.display = 'grid';
+    pane.style.placeItems = 'center';
+    pane.style.textAlign = 'center';
+    pane.style.padding = '1.5rem';
+    pane.innerHTML =
+      '<p class="hint">Map unavailable — Leaflet could not be loaded from ' +
+      'the CDN.<br>Everything else works: search tiles and pick one from ' +
+      'the table below.</p>';
+  }
+}
+
+function fitMap(b){ if (map) map.fitBounds([[b[1],b[0]],[b[3],b[2]]]); }
+function clearTiles(){
+  if (map) layers.forEach(l => map.removeLayer(l));
+  layers = [];
+}
+
+async function post(path, body){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body||{})});
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error || 'request failed');
+  return j;
+}
+function pill(cls, text){ return `<span class="pill ${cls}">${text}</span>`; }
+function cmd(c){ return c ? `<div class="cmd">$ ${c}</div>` : ''; }
+
+// Format a number that may legitimately be absent. A Risk Category the flood
+// never reaches scores 0, so its relative change is undefined; pandas writes
+// that NaN as JSON null. `isFinite(null)` is TRUE — Number(null) is 0 — so
+// the obvious guard lets null through and `null.toFixed` then throws and
+// takes the whole table down with it. Number.isFinite does not coerce.
+function num(v, dp, suffix){
+  return Number.isFinite(v) ? v.toFixed(dp) + (suffix||'') : '—';
+}
+function signed(v, dp){
+  return Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(dp) : '—';
+}
+
+// ---- 1. cities -----------------------------------------------------------
+async function loadCities(){
+  const j = await (await fetch('/api/cities')).json();
+  CITIES = j.cities;
+  $('#city').innerHTML = CITIES.map(c =>
+    `<option value="${c.key}">${c.name}</option>`).join('');
+  selectCity(CITIES[0].key);
+}
+function selectCity(key){
+  CUR = CITIES.find(c => c.key === key);
+  $('#city').value = key;
+  const topo = {published:['ok','topology published'],
+                field_on_lamps:['ok','topology on a lamp field'],
+                inferred:['warn','topology INFERRED']}[CUR.topology];
+  $('#cityinfo').innerHTML =
+    `<div class="row">${pill(topo[0], topo[1])}
+      ${pill(CUR.verified?'ok':'bad', CUR.verified?'binding verified':'binding UNVERIFIED')}
+      ${pill('ok', CUR.protocol)}
+      ${CUR.licences.map(l=>pill('ok', l)).join(' ')}</div>
+     <p class="hint">${CUR.notes||''}</p>`;
+  fitMap(CUR.bbox);
+  $('#discover').disabled = false;
+}
+$('#city').onchange = e => selectCity(e.target.value);
+
+$('#discover').onclick = async () => {
+  $('#discovered').innerHTML = '<p class="spin">asking…</p>';
+  try{
+    const j = await post('/api/discover', {city: CUR.key, keyword: 'eclairage'});
+    $('#discovered').innerHTML = j.results.length
+      ? `<table><tr><th>id</th><th>title</th></tr>` + j.results.slice(0,12).map(r =>
+          `<tr><td class="mono">${r.id||r.dataset_id||''}</td><td>${r.title||''}</td></tr>`
+        ).join('') + `</table>`
+      : '<p class="hint">Nothing matched. The binding stays unverified.</p>';
+  }catch(e){ $('#discovered').innerHTML = `<p class="hint">${pill('bad','unreachable')} ${e.message}</p>`; }
+};
+
+// ---- 2. study area -------------------------------------------------------
+$('#search').onclick = async () => {
+  $('#searchstatus').textContent = 'searching…';
+  clearTiles();
+  try{
+    const j = await post('/api/area-search', {
+      city: CUR.key, bbox: CUR.bbox,
+      tiles: +$('#tiles').value, sample: +$('#sample').value});
+    TILES = j.tiles;
+    if(HAVE_MAP) TILES.forEach(t => {
+      const b = t.bbox, acc = t.accept;
+      const rect = L.rectangle([[b[1],b[0]],[b[3],b[2]]], {
+        color: acc ? '#1b7f4b' : '#8a93a0', weight: acc ? 2 : 1,
+        fillOpacity: acc ? 0.18 : 0.04, dashArray: acc ? null : '4 3'});
+      rect.bindTooltip(`<b>${t.id}</b><br>${t.n||0} assets<br>${t.status}`,
+        {sticky:true});
+      if(acc) rect.on('click', () => loadTile(t));
+      rect.addTo(map); layers.push(rect);
+    });
+    $('#searchstatus').textContent =
+      `${j.accepted.length} of ${TILES.length} accepted` +
+      (j.best ? ` · best ${j.best.id}` : '');
+    renderTiles(j);
+  }catch(e){ $('#searchstatus').textContent = e.message; }
+};
+
+function renderTiles(j){
+  const rows = TILES.filter(t => t.n).sort((a,b)=>(a.p15??9e9)-(b.p15??9e9));
+  // Each accepted row carries its own Load button. Clicking a rectangle on
+  // the map does the same thing, but a table row is reachable by keyboard and
+  // works when the map does not.
+  $('#tiletable').innerHTML = rows.length ? `<table>
+    <tr><th>tile</th><th>assets</th><th>p15 m</th><th>IQR m</th><th></th><th></th></tr>` +
+    rows.slice(0,10).map(t => `<tr>
+      <td class="mono">${t.id}</td><td>${t.n}</td>
+      <td class="mono">${t.p15!=null?t.p15.toFixed(2):'—'}</td>
+      <td class="mono">${t.iqr_spread!=null?t.iqr_spread.toFixed(2):'—'}</td>
+      <td>${t.accept?pill('ok','accept'):pill('warn','reject')}</td>
+      <td>${t.accept
+        ? `<button class="mini" data-tile="${t.id}">load</button>`
+        : `<span class="hint">${t.status||''}</span>`}</td>
+    </tr>`).join('') + `</table>` + cmd(j.command)
+    : `<p class="hint">No tile returned data. ${cmd(j.command)}</p>`;
+}
+
+$('#tiletable').addEventListener('click', e => {
+  const id = e.target?.dataset?.tile;
+  if(!id) return;
+  const tile = TILES.find(t => t.id === id);
+  if(tile) loadTile(tile);
+});
+
+async function loadTile(t){
+  $('#searchstatus').textContent = `loading ${t.id}…`;
+  try{
+    const j = await post('/api/fetch', {city: CUR.key, bbox: t.bbox, limit: 100000});
+    LOADED = {...j, tile: t.id, bbox: t.bbox};
+    $('#searchstatus').textContent =
+      `${t.id}: ${j.n_assets} assets loaded${j.n_dropped?` (${j.n_dropped} without elevation)`:''}`;
+    $('#runparis').disabled = j.n_assets === 0;
+    refresh();
+  }catch(e){ $('#searchstatus').textContent = e.message; }
+}
+
+// ---- 3. pre-flight -------------------------------------------------------
+$('#gs').oninput = e => { $('#gsv').textContent = e.target.value; refresh(); };
+$('#fs').oninput = e => { $('#fsv').textContent = e.target.value + '%'; refresh(); };
+
+let pending = null;
+function refresh(){
+  if(!LOADED) return;
+  clearTimeout(pending);
+  pending = setTimeout(async () => {
+    try{
+      const j = await post('/api/preflight', {
+        group_size: +$('#gs').value, flood_share: +$('#fs').value / 100});
+      renderVerdict(j);
+    }catch(e){ $('#verdict').innerHTML = `<p class="hint">${e.message}</p>`; }
+  }, 90);
+}
+
+function renderVerdict(v){
+  if(!v.n_assets){ $('#verdict').innerHTML = `<p class="spin">${v.reason}</p>`; return; }
+  const go = v.activates;
+  const fs = v.flood_share_pct, lc = v.lowest_cabinet_percentile ?? 0;
+  const scale = Math.max(fs, lc, 1) * 1.25;
+  $('#verdict').innerHTML = `
+    <div class="verdict ${go?'go':'no'}">
+      <div class="big">${go?'✓ ACTIVATES':'✗ INERT'}${
+        Number.isFinite(v.margin_points)?` <span class="mono" style="font-size:.8rem;font-weight:400">margin ${signed(v.margin_points,1)} pts</span>`:''}</div>
+      <div>${v.reason}</div>
+      <dl class="gauge">
+        <dt>assets</dt><div></div><dd>${v.n_assets}</dd>
+        <dt>cabinets</dt><div></div><dd>${v.n_cabinets} @ ${v.group_size}</dd>
+        <dt>lowest cabinet</dt>
+        <div class="bar"><i style="width:${(lc/scale*100).toFixed(1)}%"></i></div>
+        <dd>${num(lc, 1, '%ile')}</dd>
+        <dt>flood covers</dt>
+        <div class="bar"><i style="width:${(fs/scale*100).toFixed(1)}%;background:var(--bad)"></i></div>
+        <dd>${num(fs, 1, '%')}</dd>
+        <dt>flood level</dt><div></div><dd>${num(v.flood_level_m, 2, ' m')}</dd>
+      </dl>
+      ${v.levers && v.levers.length ? `<ul class="levers">${
+        v.levers.map(l=>`<li>${l}</li>`).join('')}</ul>` : ''}
+    </div>
+    ${v.terrain && !v.terrain.usable ? `<p class="hint">${pill('warn','terrain')} ${v.terrain.reason}</p>` : ''}
+    ${cmd(v.command)}`;
+}
+
+// ---- 4. sources ----------------------------------------------------------
+$('#checksrc').onclick = async () => {
+  $('#srcstatus').textContent = 'probing…';
+  try{
+    const j = await post('/api/sources', {city: CUR.key,
+      bbox: LOADED ? LOADED.bbox : CUR.bbox});
+    $('#srctable').innerHTML = `<table>
+      <tr><th>role</th><th>host</th><th>licence</th><th>geo col</th><th>status</th></tr>` +
+      j.sources.map(s => `<tr>
+        <td>${s.role}</td><td class="mono">${s.host}</td>
+        <td>${s.licence}</td>
+        <td class="mono">${s.geo_field||'—'}</td>
+        <td>${s.reachable===false?pill('bad','unreachable'):
+             s.rows_in_bbox===false?pill('warn','none in bbox'):pill('ok','ok')}
+            <div class="hint" style="margin:3px 0 0">${s.status||''}</div></td>
+      </tr>`).join('') + `</table>` + cmd(j.command);
+    $('#srcstatus').textContent = '';
+  }catch(e){ $('#srcstatus').textContent = e.message; }
+};
+
+// ---- 5. run --------------------------------------------------------------
+async function run(mode){
+  $('#runstatus').textContent = 'running…';
+  const baseRain = 62;
+  const rain = +$('#rain').value;
+  try{
+    const j = await post('/api/run', {
+      mode, group_size: +$('#gs').value, rainfall_mm: rain,
+      soil_moisture: +$('#sm').value, tuned: rain > baseRain * 1.5});
+    renderResults(j);
+    $('#runstatus').textContent = '';
+  }catch(e){ $('#runstatus').textContent = e.message; }
+}
+$('#runsyn').onclick = () => run('synthetic');
+$('#runparis').onclick = () => run('paris');
+
+function renderResults(j){
+  const overall = j.rows.find(r => r.entity === 'OVERALL') || {};
+  // A zero published Risk Value means the category has no exposure at all
+  // under this event, not that the run failed. Say which ones, because a
+  // column of dashes otherwise looks like a bug.
+  const dry = j.rows.filter(r => r.entity !== 'OVERALL'
+                              && !Number.isFinite(r.relative_change_pct));
+  $('#results').innerHTML = `
+    ${j.labels.length?`<div class="labels">${j.labels.map(l=>pill('warn',l)).join('')}</div>`:''}
+    ${j.inert ? `<div class="verdict no"><div class="big">CASCADE INERT</div>
+       <div style="white-space:pre-wrap">${j.diagnostic}</div></div>`
+      : `<div class="verdict go"><div class="big">cascade active</div>
+         <div>Overall Risk Value ${num(overall.published_method, 4)} →
+         ${num(overall.cascade_aware, 4)}
+         (${signed(overall.relative_change_pct, 1)}%)</div></div>`}
+    <table><tr><th>entity</th><th>published</th><th>cascade</th><th>Δ%</th></tr>` +
+    j.rows.map(r => `<tr><td class="mono">${r.entity}</td>
+      <td class="mono">${num(r.published_method, 4)}</td>
+      <td class="mono">${num(r.cascade_aware, 4)}</td>
+      <td class="mono">${num(r.relative_change_pct, 1)}</td>
+    </tr>`).join('') + `</table>
+    ${dry.length ? `<p class="hint">Δ% is undefined for ${dry.length} ${
+      dry.length===1?'category':'categories'} (${
+      dry.map(r=>r.entity.split('/').pop()).join(', ')}): the published Risk
+      Value is 0, so nothing is exposed there under this event and there is no
+      baseline to change. Not an error.</p>` : ''}
+    <p class="hint">${j.assets_in_footprint} of ${j.n_assets} assets in the
+      footprint · runoff ${num(j.runoff_mm, 1)} mm · curve number
+      ${num(j.curve_number, 1)}</p>` + cmd(j.command);
+}
+
+loadCities().catch(e => $('#cityinfo').textContent = e.message);
+</script>
+</body>
+</html>

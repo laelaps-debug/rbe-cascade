@@ -22,6 +22,9 @@ dev = ["pytest>=7.4", "pytest-cov>=4.1"]
 [project.scripts]
 rbe-cascade = "rbe_cascade.cli:main"
 
+[tool.setuptools.package-data]
+"rbe_cascade.webui" = ["*.html"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

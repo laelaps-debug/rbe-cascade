@@ -35,6 +35,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
+import pandas as pd
+
 from . import preflight
 from .cities import CITIES, Protocol, capability_table, discover_collections, get_city
 from .network import Asset
@@ -328,8 +330,6 @@ def route_preflight(body: dict) -> tuple[int, Any]:
 
 def route_run(body: dict) -> tuple[int, Any]:
     """Run the model on the loaded study area, synthetic city, or Annex D."""
-    import pandas as pd
-
     from .hydrology import RainfallEvent
     from .network import AssetNetwork
     from .paris import infer_cabinets

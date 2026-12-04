@@ -627,11 +627,10 @@ def attach_elevations(
         for asset, height in zip(chunk, heights):
             value = height if isinstance(height, (int, float)) else height.get("z")
             cache[f"{asset.x:.6f},{asset.y:.6f}"] = float(value)
+        if cache_path is not None:
+            Path(cache_path).write_text(json.dumps(cache))
         log.info("elevation: %d/%d", min(start + batch, len(pending)), len(pending))
         time.sleep(0.2)
-
-    if cache_path is not None:
-        Path(cache_path).write_text(json.dumps(cache))
 
     for asset in assets:
         z = cache.get(f"{asset.x:.6f},{asset.y:.6f}")

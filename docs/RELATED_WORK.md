@@ -85,6 +85,7 @@ but these are theirs listed as future work (§5) and already present here:
 | Partial outage | future work (§5) | the continuous state |
 | Uncertainty on inferred topology | not represented | `confidence` κ per edge, Monte Carlo bands |
 | Intervention | not addressed | `counterfactual_criticality`, greedy hardening with a (1−1/e) bound |
+| Root cause | binary chain to the flooded asset | exact Shapley split over all contributing causes |
 | Hydrology | FEMA NFHL taken as given | SCS Curve Number with antecedent moisture |
 | Standards alignment | none | CWA 18284:2026 §4.4.2–§4.5, Annex D B2.4 |
 
@@ -95,20 +96,49 @@ This repository does the same thing when asked, and labels the output
 `TUNED — rainfall raised until the flood reached something`. The practice is
 reasonable; leaving it off the result is what makes it a problem.
 
+### Root-cause attribution, and how it had to differ
+
+Their root cause is unambiguous because their model is: failure is binary,
+propagation is reachability, so the cause is the flooded asset at the head
+of the chain. Here it cannot be. Propagation is probabilistic, every
+upstream path contributes something, and the honest answer is a
+*distribution* over causes rather than a pick from it.
+
+`attribution.py` computes that distribution. An asset fails through
+independent channels — its own flooding, or each upstream dependency — which
+compose as a noisy-OR, and splitting the total among them is a cooperative
+game. The Shapley value is the unique split that is efficient, symmetric and
+null, and it is computed **exactly** rather than sampled: the marginal
+contribution of a channel has a closed form, the average over orderings
+collapses to a one-dimensional integral of a polynomial, and Gauss-Legendre
+quadrature evaluates that exactly. `test_attribution.py` checks it against a
+brute-force sum over all 2ⁿ coalitions; the agreement is at machine
+precision.
+
+The attribution then traces back through the graph until each share lands on
+a direct flood failure, and `root_cause_influence` totals what each root
+costs downstream — the paper's Figure 2b, computed by one transposed vector
+iteration rather than by forming an asset-by-asset matrix that would be
+gigabytes on a real city. Every unit of expected service loss is traced to
+exactly one root, which is the conservation property the tests assert.
+
+The case the binary model cannot state: a CCTV camera needs power *and* a
+data path, and on the synthetic city one is 65.8% responsible and the other
+34.2%. Reachability has to pick one.
+
+**It is not the same as criticality, and conflating them would mislead a
+city.** Two substations feeding one cabinet, each 0.9 likely to flood: the
+cabinet fails with probability 0.99, and attribution gives each substation
+half of it, 0.495, because each is equally responsible. Hardening one
+recovers 0.09, because the other still fails the cabinet. Blame and benefit
+differ by a factor of five and a half. Attribution explains what happened;
+criticality decides what to do.
+
 ### What this repository still lacks
 
-Open, in priority order. The first two are the content of the next deliverable.
+Open, in priority order. End-use features are the next deliverable.
 
-1. **Root-cause attribution.** Their headline query answers *why*: a hospital
-   has no water, and the root cause is electrical — a pump lost power.
-   Figure 2b maps root causes with marker size proportional to the cascade
-   each one started. Here, `cascade_contribution` gives the magnitude of
-   dependency-borne loss and `greedy_hardening_set` gives what to fix, but
-   nothing answers "this asset is dark *because of* that cabinet." The
-   backward chain is cheap on the existing graph and is what CWA §5.2
-   contextualisation asks for.
-
-2. **End-use features.** They carry ~600 non-utility features — schools,
+1. **End-use features.** They carry ~600 non-utility features — schools,
    childcare, colleges, selected because they serve as emergency shelters —
    and report the share of residences affected. This repository is
    infrastructure serving infrastructure: nothing in the graph is a person, a
@@ -116,16 +146,16 @@ Open, in priority order. The first two are the content of the next deliverable.
    elements* at risk, so this is the gap that most weakens the work as a
    contribution to it.
 
-3. **Time.** Their flood data carries minimum and maximum levels *with
+2. **Time.** Their flood data carries minimum and maximum levels *with
    associated times*. Here the flood is a single planar fill and `duration_h`
    only reports intensity. CWA §4.7 is explicitly about time-varying risk.
 
-4. **Redundancy and alternatives.** Their future work, and not addressed here
+3. **Redundancy and alternatives.** Their future work, and not addressed here
    either: two substations feeding one area, backup generators, an urgent care
    centre substituting for a hospital. `strength` can express a weakened
    dependency but there is no N−1 notion.
 
-5. **A published semantic layer.** Their ontology is OWL with SPARQL and the
+4. **A published semantic layer.** Their ontology is OWL with SPARQL and the
    inference runs in the triple store. Here, `sector` and the service types
    are bare strings in Python. No SAREF extension for risk or resilience
    exists; this is the obvious place for one.

@@ -1,9 +1,11 @@
 """A local web UI for picking a study area and checking it before running.
 
-Standard library only. The repository's claim is that it runs from a clean
-clone, and adding a web framework to the install for an optional interface
-would weaken that. Six JSON routes and a static page need no more than
-`http.server`.
+No web framework. The repository's claim is that it runs from a clean clone,
+and adding Flask or FastAPI to the install for an optional interface would
+weaken it. Seven JSON routes and a static page need no more than
+`http.server`. The serving itself is therefore pure standard library; pandas
+is imported for the results table, but it is already a dependency of the
+model this interface drives, so it adds nothing to the install.
 
 Two design rules shape what is here.
 
@@ -168,7 +170,7 @@ def route_sources(body: dict) -> tuple[int, Any]:
     rows.append(substation)
 
     return 200, {"city": city.key, "bbox": list(bbox), "sources": rows,
-                 "command": f"rbe-cascade --diagnose -v"}
+                 "command": "rbe-cascade --diagnose -v"}
 
 
 def route_area_search(body: dict) -> tuple[int, Any]:

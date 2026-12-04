@@ -7,9 +7,10 @@ import logging
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from . import plotting
+from . import attribution, plotting
 from .hydrology import RainfallEvent
 from .pipeline import antecedent_sweep, compare, compare_interventions
 from .synthetic import build_city
@@ -237,6 +238,33 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{dry_but_lost} assets outside the flood footprint have a "
               f"service-loss probability above 0.25 through dependency alone.")
 
+    # 1b. Root causes: which flooded asset is responsible for what.
+    #     Reported alongside the hardening table below rather than in place
+    #     of it, because the two answer different questions and disagree
+    #     wherever there is redundancy -- see attribution.py.
+    att = attribution.attribute(city, result.propagation)
+    influence = attribution.influence_table(city, result.propagation, top=8)
+    if influence:
+        influence_df = pd.DataFrame(influence)
+        influence_df.to_csv(out / "root_causes.csv", index=False)
+        print("\nroot causes, by the size of the cascade each one starts:")
+        print(f"  {'asset':<26} {'kind':<15} {'floods':>7} {'assets lost':>12}"
+              f" {'elsewhere':>10}")
+        for row in influence[:6]:
+            print(f"  {row['asset_id']:<26} {row['kind']:<15} "
+                  f"{row['direct_failure']:>7.2f} {row['assets_lost']:>12.2f} "
+                  f"{row['caused_elsewhere']:>10.2f}")
+
+        # The single most-affected downstream asset, explained. This is the
+        # question a city engineer asks first and the published method
+        # cannot answer at all.
+        worst = int(np.argmax(result.propagation.cascade_contribution))
+        if result.propagation.cascade_contribution[worst] > 0.01:
+            print()
+            print(attribution.explain(
+                city, result.propagation, city.ids()[worst], att
+            ).text())
+
     # 2. Antecedent moisture sweep.
     sweep = antecedent_sweep(city, depth_mm=args.rainfall_mm,
                              duration_h=args.duration_h)
@@ -264,7 +292,12 @@ def main(argv: list[str] | None = None) -> int:
         plotting.plot_confidence(result, city, out / "confidence.png"),
         plotting.plot_interventions(interventions, out / "interventions.png"),
     ]
-    print(f"\nwrote {len(figures)} figures and 3 tables to {out}/")
+    # Counted rather than written out: a hardcoded total goes stale the
+    # first time a table is added, which is exactly what happened.
+    tables = sorted(
+        p.name for p in out.glob("*.csv") if p.name != "annex_d_b2_4.csv"
+    )
+    print(f"\nwrote {len(figures)} figures and {len(tables)} tables to {out}/")
     return 0
 
 

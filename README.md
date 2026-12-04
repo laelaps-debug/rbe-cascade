@@ -21,7 +21,7 @@ rbe-cascade --ui            # local web UI: pick an area, check it, run
 rbe-cascade --city paris    # Ville de Paris open data
 ```
 
-331 tests, all on inputs whose correct answer can be worked out by hand.
+352 tests, all on inputs whose correct answer can be worked out by hand.
 
 ## Running it
 
@@ -318,12 +318,13 @@ src/rbe_cascade/
   paris.py       Ville de Paris open data: fetch, reproject, infer topology
   cities.py      city specs, two access protocols, topology honesty flags
   service_areas.py  Voronoi cabinet service areas; k-means seed placement
+  attribution.py  why an asset is out: exact Shapley split over its causes
   preflight.py   the activation criterion, pure: no network, no model run
   server.py      local UI routes; calls the same functions the CLI calls
   webui/         one page, one CDN dependency, pinned
   pipeline.py    assembles assessments, runs the three comparisons
   plotting.py    figures
-tests/           331 tests
+tests/           352 tests
 docs/            clause-by-clause mapping
 outputs/         committed figures and tables
 ```

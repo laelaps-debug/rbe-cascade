@@ -125,16 +125,15 @@ class TestLevers:
         Whatever group size the lever names, applying it has to flip the
         verdict — otherwise the interface is sending someone down a dead end.
         """
-        assets = valley(1600)
-        level = preflight.flood_level_for_share(assets, 0.10)
+        assets = valley(800)
+        level = preflight.flood_level_for_share(assets, 0.03)
         v = preflight.assess(assets, level, group_size=60)
-        if v.activates:
-            pytest.skip("configuration already activates")
+        assert not v.activates, "pick an inert configuration or this tests nothing"
         named = [l for l in v.levers if l.startswith("Group at ")]
-        if named:
-            size = int(named[0].split()[2])
-            assert preflight.assess(assets, level, group_size=size,
-                                    search_levers=False).activates
+        assert named, "an inert configuration with a workable lever must name it"
+        size = int(named[0].split()[2])
+        assert preflight.assess(assets, level, group_size=size,
+                                search_levers=False).activates
 
     def test_warns_when_there_are_too_few_assets(self):
         assets = valley(60)

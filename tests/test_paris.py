@@ -184,9 +184,29 @@ class TestCabinetInference:
         ]
 
     def test_group_size_follows_the_cctp_prior(self, street):
-        cabinets, deps = infer_cabinets(street, lamps_per_cabinet=60)
+        """The prior is "about 60 lamps per armoire", not an exact divisor.
+
+        Hilbert cuts the ordering into runs and ceils the remainder;
+        Voronoi rounds, because k is a count of sources to place rather than
+        a number of runs. Both honour the prior, so the test is on the
+        average group size rather than on either one's arithmetic.
+        """
+        for method in ("voronoi", "hilbert"):
+            cabinets, deps = infer_cabinets(
+                street, lamps_per_cabinet=60, method=method
+            )
+            assert len(deps) == 250, method
+            assert 45 <= 250 / len(cabinets) <= 75, method
+
+    def test_hilbert_ceils_the_remainder(self, street):
+        cabinets, _ = infer_cabinets(
+            street, lamps_per_cabinet=60, method="hilbert"
+        )
         assert len(cabinets) == 5  # 250 / 60, rounded up
-        assert len(deps) == 250
+
+    def test_an_unknown_method_is_rejected(self, street):
+        with pytest.raises(ValueError, match="unknown method"):
+            infer_cabinets(street, method="kmeans")
 
     def test_every_asset_gets_exactly_one_cabinet(self, street):
         _, deps = infer_cabinets(street)

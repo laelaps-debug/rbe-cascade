@@ -41,12 +41,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
-from .network import Asset, AssetNetwork, Dependency
+from .network import ELECTRIC, Asset, AssetNetwork, Dependency
 from .synthetic import (
     FAILURE_THRESHOLD_M,
     SECTOR_ENERGY,
@@ -514,6 +514,7 @@ def lamps_to_assets(
                 elevation=0.0,
                 threshold_m=FAILURE_THRESHOLD_M["streetlight"],
                 sector=SECTOR_TRANSPORT,
+                requires=frozenset({ELECTRIC}),
             )
         )
     if skipped:
@@ -543,6 +544,7 @@ def signals_to_assets(
                 elevation=0.0,
                 threshold_m=FAILURE_THRESHOLD_M["traffic_signal"],
                 sector=SECTOR_TRANSPORT,
+                requires=frozenset({ELECTRIC}),
             )
         )
     return assets
@@ -576,6 +578,7 @@ def substations_to_assets(
                 elevation=0.0,
                 threshold_m=FAILURE_THRESHOLD_M["substation"],
                 sector=SECTOR_ENERGY,
+                provides=frozenset({ELECTRIC}),
             )
         )
     return assets
@@ -637,12 +640,10 @@ def attach_elevations(
         if z is None or z < -100:  # IGN returns -99999 outside coverage
             log.warning("no elevation for %s, dropping", asset.id)
             continue
-        out.append(
-            Asset(
-                id=asset.id, kind=asset.kind, x=asset.x, y=asset.y,
-                elevation=z, threshold_m=asset.threshold_m, sector=asset.sector,
-            )
-        )
+        # `replace` rather than a field-by-field rebuild: this function only
+        # changes elevation, and listing the other fields by hand means every
+        # field added to Asset later is silently dropped here.
+        out.append(replace(asset, elevation=z))
     return out
 
 
@@ -661,17 +662,85 @@ def to_local_metres(assets: list[Asset]) -> list[Asset]:
     m_per_deg_lat = 111_132.0
     m_per_deg_lon = 111_320.0 * math.cos(math.radians(lat0))
     return [
-        Asset(
-            id=a.id, kind=a.kind,
-            x=(a.x - lon0) * m_per_deg_lon,
-            y=(a.y - lat0) * m_per_deg_lat,
-            elevation=a.elevation, threshold_m=a.threshold_m, sector=a.sector,
-        )
+        replace(a,
+                x=(a.x - lon0) * m_per_deg_lon,
+                y=(a.y - lat0) * m_per_deg_lat)
         for a in assets
     ]
 
 
 def infer_cabinets(
+    street_assets: list[Asset],
+    lamps_per_cabinet: int = LAMPS_PER_CABINET,
+    confidence: float = INFERRED_CONFIDENCE,
+    lon_scale: float = 1.0,
+    defer_elevation: bool = False,
+    method: str = "voronoi",
+    seeds=None,
+) -> tuple[list[Asset], list[Dependency]]:
+    """Infer feeder cabinets and which street furniture each one feeds.
+
+    Two methods, and the default changed to `voronoi` on measured grounds.
+
+    `voronoi` places sources by k-means and assigns every asset to its
+    nearest source, after Hahmann and Kedrowski (COSIT 2024), who model
+    utility service areas as Voronoi polygons around the supplying asset.
+    It also accepts published cabinet positions as `seeds`, which turns the
+    inference into a reconstruction -- the capability worth having, and the
+    reason `cities.PUBLISHED_CABINET_SOURCES` exists.
+
+    `hilbert` is the original: sort along a space-filling curve, cut into
+    fixed-length runs. Kept because the run length encodes the Ville de
+    Paris CCTP figure of about 60 lamps per armoire, which is a real
+    constraint that the Voronoi partition does not respect -- a source in a
+    dense quarter can collect far more than any cabinet would carry.
+
+    Why the default moved: a Hilbert run is contiguous along a
+    one-dimensional curve, not in the plane, so wherever the curve folds a
+    run straddles the fold. Measured on randomly scattered assets, about
+    20% of them end up on a cabinet that is not their nearest, stable across
+    every asset count and group size tried, with a median excess of 20-110 m.
+    That misassignment scatters each cabinet's dependents away from the
+    cabinet's own position, which decorrelates them from its flood exposure
+    and understates the cascade by roughly a tenth. Correlated exposure is
+    the entire reason a cascade term is worth having, so diluting it is the
+    one error this model cannot afford.
+
+    `service_areas.compare_assignments` reproduces that measurement on any
+    dataset, and it is a self-check rather than a proof: real cabling
+    follows streets and ducts, which neither method sees.
+
+    Args:
+        method: "voronoi" (default) or "hilbert".
+        seeds: (k, 2) published cabinet positions in the assets' own
+            coordinates. Voronoi only; raises confidence from 0.45 to 0.75.
+
+    Returns:
+        (cabinet assets, dependencies from cabinet to each member).
+    """
+    if method not in ("voronoi", "hilbert"):
+        raise ValueError(
+            f"unknown method {method!r}; use 'voronoi' or 'hilbert'"
+        )
+    if method == "voronoi":
+        from .service_areas import build_service_areas
+
+        cabinets, deps, _ = build_service_areas(
+            street_assets, seeds=seeds, lamps_per_cabinet=lamps_per_cabinet,
+            lon_scale=lon_scale,
+            confidence=None if seeds is not None else confidence,
+            defer_elevation=defer_elevation,
+        )
+        return cabinets, deps
+    if seeds is not None:
+        raise ValueError("published seeds require method='voronoi'")
+    return _infer_cabinets_hilbert(
+        street_assets, lamps_per_cabinet, confidence, lon_scale,
+        defer_elevation,
+    )
+
+
+def _infer_cabinets_hilbert(
     street_assets: list[Asset],
     lamps_per_cabinet: int = LAMPS_PER_CABINET,
     confidence: float = INFERRED_CONFIDENCE,
@@ -745,11 +814,14 @@ def infer_cabinets(
             x=cx, y=cy, elevation=cz,
             threshold_m=FAILURE_THRESHOLD_M["feeder_cabinet"],
             sector=SECTOR_ENERGY,
+            requires=frozenset({ELECTRIC}),
+            provides=frozenset({ELECTRIC}),
         )
         cabinets.append(cabinet)
         for member in members:
             deps.append(
-                Dependency(cabinet.id, member.id, strength=1.0, confidence=confidence)
+                Dependency(cabinet.id, member.id, strength=1.0,
+                           confidence=confidence, service_type=ELECTRIC)
             )
     return cabinets, deps
 
@@ -826,7 +898,8 @@ def connect_to_substations(
         d2 = (sx - cabinet.x) ** 2 + (sy - cabinet.y) ** 2
         nearest = substations[int(np.argmin(d2))]
         deps.append(
-            Dependency(nearest.id, cabinet.id, strength=0.98, confidence=confidence)
+            Dependency(nearest.id, cabinet.id, strength=0.98,
+                       confidence=confidence, service_type=ELECTRIC)
         )
     return deps
 
@@ -852,7 +925,8 @@ def load_cabinet_assignments(
                 log.warning("assignment references unknown asset %s", asset_id)
                 continue
             deps.append(
-                Dependency(cabinet_id, asset_id, strength=1.0, confidence=confidence)
+                Dependency(cabinet_id, asset_id, strength=1.0,
+                           confidence=confidence, service_type=ELECTRIC)
             )
     return deps
 

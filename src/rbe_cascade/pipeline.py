@@ -16,7 +16,8 @@ Three comparisons are run, each isolating one claim:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field as dc_field
 
 import numpy as np
 
@@ -24,6 +25,8 @@ from . import hydrology, method, network as net
 from .hydrology import FloodField, RainfallEvent
 from .method import Assessment, Issue, MacroCategory, RiskCategory, WeightedIndicator
 from .network import AssetNetwork
+
+log = logging.getLogger(__name__)
 
 ISSUE_FLOOD = "B. Flood"
 
@@ -112,6 +115,15 @@ class ComparisonResult:
     cascade: Assessment
     propagation: net.PropagationResult
     bands: dict[str, np.ndarray]
+    dropped_edges: list = dc_field(default_factory=list)
+    """Edges the service-type filter removed as non-critical."""
+
+    coverage: dict = dc_field(default_factory=dict)
+    """How much of the graph carried the annotation the filter needs.
+
+    An unannotated graph passes the filter untouched, so without this a
+    reader cannot tell "checked and clean" from "never checked".
+    """
 
     def cascade_diagnostic(self, network: AssetNetwork) -> str | None:
         """Explain an inert cascade, or return None if it is working.
@@ -183,7 +195,21 @@ def compare(
     n_confidence_samples: int = 400,
     seed: int = 0,
 ) -> ComparisonResult:
-    """Run the published method and the cascade extension on one event."""
+    """Run the published method and the cascade extension on one event.
+
+    The graph is filtered to critical dependencies before propagating.
+    Reachability is not dependence: an edge only propagates where the
+    downstream asset requires the service type the edge carries. On a
+    single-utility graph nothing is dropped; on a multi-utility one this is
+    what keeps a water outage from darkening a substation.
+    """
+    coverage = network.service_type_coverage()
+    network, dropped = network.filter_by_service_type()
+    if dropped:
+        log.info(
+            "service-type filter dropped %d of %d edges as non-critical",
+            len(dropped), len(dropped) + len(network.dependencies),
+        )
     field = hydrology.flood_field(network, event)
     direct = hydrology.direct_failure_probability(network, field)
     propagation = net.propagate(network, direct)
@@ -207,6 +233,8 @@ def compare(
         ),
         propagation=propagation,
         bands=bands,
+        dropped_edges=dropped,
+        coverage=coverage,
     )
 
 

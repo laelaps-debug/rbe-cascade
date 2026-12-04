@@ -20,7 +20,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from .network import Asset, AssetNetwork, Dependency
+from .network import (
+    COMMUNICATION,
+    ELECTRIC,
+    Asset,
+    AssetNetwork,
+    Dependency,
+)
 
 # Urban Sectors, in the sense of CWA 18284:2026 §3.26 -- these become the
 # Macro Categories of the assessment.
@@ -47,6 +53,30 @@ SECTOR_OF = {
     "cctv": SECTOR_ICT,
     "traffic_signal": SECTOR_TRANSPORT,
     "streetlight": SECTOR_TRANSPORT,
+}
+
+# What each class supplies and what it actually needs, in the sense of
+# Hahmann and Kedrowski's `requiresUtilityType`. A street light needs power
+# and nothing else; a CCTV camera needs power AND a data path, which is why
+# it is the asset that shows the filter doing real work. Stating these means
+# a reachability edge is not mistaken for a dependency: see
+# `AssetNetwork.filter_by_service_type`.
+PROVIDES = {
+    "substation": frozenset({ELECTRIC}),
+    "feeder_cabinet": frozenset({ELECTRIC}),
+    "comms_node": frozenset({COMMUNICATION}),
+    "cctv": frozenset(),
+    "traffic_signal": frozenset(),
+    "streetlight": frozenset(),
+}
+
+REQUIRES = {
+    "substation": frozenset(),
+    "feeder_cabinet": frozenset({ELECTRIC}),
+    "comms_node": frozenset({ELECTRIC}),
+    "cctv": frozenset({ELECTRIC, COMMUNICATION}),
+    "traffic_signal": frozenset({ELECTRIC}),
+    "streetlight": frozenset({ELECTRIC}),
 }
 
 
@@ -90,6 +120,8 @@ def build_city(
             elevation=elevation_at(x, y),
             threshold_m=FAILURE_THRESHOLD_M[kind],
             sector=SECTOR_OF[kind],
+            requires=REQUIRES[kind],
+            provides=PROVIDES[kind],
         )
         assets.append(asset)
         return asset
@@ -111,7 +143,8 @@ def build_city(
             next_id("comms_node"),
         )
         # Co-sited plant is documented: high confidence.
-        deps.append(Dependency(sub.id, comms.id, strength=0.95, confidence=0.95))
+        deps.append(Dependency(sub.id, comms.id, strength=0.95, confidence=0.95,
+                       service_type=ELECTRIC))
 
         for _ in range(cabinets_per_substation):
             cx = sx + rng.normal(0, 320)
@@ -119,7 +152,8 @@ def build_city(
             cab = place("feeder_cabinet", cx, cy, next_id("feeder_cabinet"))
             # Substation to cabinet is in the network operator's records.
             deps.append(
-                Dependency(sub.id, cab.id, strength=0.98, confidence=0.92)
+                Dependency(sub.id, cab.id, strength=0.98, confidence=0.92,
+                           service_type=ELECTRIC)
             )
 
             for _ in range(lights_per_cabinet):
@@ -134,6 +168,7 @@ def build_city(
                         cab.id, light.id,
                         strength=1.0,
                         confidence=float(rng.uniform(0.45, 0.8)),
+                        service_type=ELECTRIC,
                     )
                 )
 
@@ -143,7 +178,8 @@ def build_city(
                     cy + rng.normal(0, 150), next_id("traffic_signal"),
                 )
                 deps.append(
-                    Dependency(cab.id, sig.id, strength=1.0, confidence=0.85)
+                    Dependency(cab.id, sig.id, strength=1.0, confidence=0.85,
+                               service_type=ELECTRIC)
                 )
 
             for _ in range(cctv_per_cabinet):
@@ -154,10 +190,12 @@ def build_city(
                 # A camera needs both power and backhaul, so it carries two
                 # dependencies and fails if either is lost.
                 deps.append(
-                    Dependency(cab.id, cam.id, strength=1.0, confidence=0.80)
+                    Dependency(cab.id, cam.id, strength=1.0, confidence=0.80,
+                               service_type=ELECTRIC)
                 )
                 deps.append(
-                    Dependency(comms.id, cam.id, strength=0.9, confidence=0.6)
+                    Dependency(comms.id, cam.id, strength=0.9, confidence=0.6,
+                               service_type=COMMUNICATION)
                 )
 
     return AssetNetwork(assets=assets, dependencies=deps)

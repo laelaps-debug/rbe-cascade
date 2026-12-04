@@ -39,6 +39,21 @@ MAX_ITERATIONS = 500
 CONVERGENCE_TOL = 1e-12
 
 
+#: Service types an asset can provide or require. Named rather than free
+#: strings so that a typo in a dependency becomes an error at construction
+#: instead of an edge that silently never fires.
+ELECTRIC = "electric"
+WATER = "water"
+SEWER = "sewer"
+COMMUNICATION = "communication"
+TRANSPORT_SERVICE = "transport"
+MEDICAL = "medical"
+
+SERVICE_TYPES: frozenset[str] = frozenset(
+    {ELECTRIC, WATER, SEWER, COMMUNICATION, TRANSPORT_SERVICE, MEDICAL}
+)
+
+
 @dataclass(frozen=True)
 class Asset:
     """One physical asset in the network.
@@ -50,6 +65,11 @@ class Asset:
         elevation: Ground level in metres, used by the hydrology layer.
         threshold_m: Water depth at which this asset fails outright.
         sector: The Macro Category (Urban Sector) it belongs to.
+        requires: Service types this asset actually needs to function. An
+            empty set means "unspecified", which is permissive -- see
+            `AssetNetwork.filter_by_service_type`.
+        provides: Service types this asset supplies to others. Informational;
+            the dependency edge carries the authoritative type.
     """
 
     id: str
@@ -59,6 +79,18 @@ class Asset:
     elevation: float
     threshold_m: float
     sector: str
+    requires: frozenset[str] = frozenset()
+    provides: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for name, value in (("requires", self.requires),
+                            ("provides", self.provides)):
+            unknown = set(value) - SERVICE_TYPES
+            if unknown:
+                raise ValueError(
+                    f"asset {self.id!r} {name} unknown service type(s) "
+                    f"{sorted(unknown)}; known: {sorted(SERVICE_TYPES)}"
+                )
 
 
 @dataclass(frozen=True)
@@ -73,12 +105,15 @@ class Dependency:
         confidence: Probability that this dependency exists as recorded.
             Below 1 where topology was inferred rather than surveyed -- which
             is the normal case in municipal asset registers.
+        service_type: What is carried along this edge -- power, water, data.
+            None means unspecified, which is permissive.
     """
 
     upstream: str
     downstream: str
     strength: float = 1.0
     confidence: float = 1.0
+    service_type: str | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -92,6 +127,12 @@ class Dependency:
                 )
         if self.upstream == self.downstream:
             raise ValueError(f"asset {self.upstream} cannot depend on itself")
+        if self.service_type is not None and self.service_type not in SERVICE_TYPES:
+            raise ValueError(
+                f"unknown service type {self.service_type!r} on "
+                f"{self.upstream} -> {self.downstream}; "
+                f"known: {sorted(SERVICE_TYPES)}"
+            )
 
 
 @dataclass
@@ -122,6 +163,60 @@ class AssetNetwork:
 
     def upstream_of(self, asset_id: str) -> list[Dependency]:
         return [d for d in self.dependencies if d.downstream == asset_id]
+
+    def filter_by_service_type(self) -> tuple[AssetNetwork, list[Dependency]]:
+        """Drop edges whose downstream asset does not require that service.
+
+        Reachability is not dependence. An asset that serves a whole area
+        serves everything in it, but not everything in it needs what it
+        supplies: a water outage does not darken a substation. Propagating
+        over raw reachability therefore overstates the cascade, and the error
+        compounds with every hop. Hahmann and Kedrowski (COSIT 2024) name
+        this and fix it by intersecting reachability with a stated
+        requirement -- their `assetCriticallyServes` is `assetServes` AND
+        `assetOfTypeRequiredBy`. This is that intersection.
+
+        It is a no-op on a single-utility graph, where every edge is
+        trivially type-correct, which is why it can be added now without
+        changing any published result. It stops being a no-op the moment a
+        second utility enters the graph, and at that point it is the
+        difference between a cascade and an overestimate.
+
+        Permissive by design: an edge with no `service_type`, or a downstream
+        asset with an empty `requires`, is kept. An unannotated graph
+        therefore behaves exactly as before rather than silently emptying
+        itself -- absent information is not evidence of independence.
+
+        Returns:
+            The filtered network, and the dependencies that were dropped so
+            the caller can report them rather than discard them silently.
+        """
+        kept: list[Dependency] = []
+        dropped: list[Dependency] = []
+        for dep in self.dependencies:
+            downstream = self.assets[self._index[dep.downstream]]
+            unspecified = dep.service_type is None or not downstream.requires
+            if unspecified or dep.service_type in downstream.requires:
+                kept.append(dep)
+            else:
+                dropped.append(dep)
+        return AssetNetwork(assets=self.assets, dependencies=kept), dropped
+
+    def service_type_coverage(self) -> dict[str, float]:
+        """How much of the graph carries the annotation the filter needs.
+
+        An unannotated graph passes the filter untouched, so coverage is the
+        only way to tell "checked and correct" from "not checked at all".
+        Anything reporting a filtered cascade should report this beside it.
+        """
+        if not self.dependencies:
+            return {"edges_typed": 0.0, "assets_with_requires": 0.0}
+        typed = sum(d.service_type is not None for d in self.dependencies)
+        stated = sum(bool(a.requires) for a in self.assets)
+        return {
+            "edges_typed": typed / len(self.dependencies),
+            "assets_with_requires": stated / self.n if self.n else 0.0,
+        }
 
     def by_sector(self) -> dict[str, list[Asset]]:
         out: dict[str, list[Asset]] = {}

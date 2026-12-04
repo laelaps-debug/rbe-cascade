@@ -21,7 +21,7 @@ rbe-cascade --ui            # local web UI: pick an area, check it, run
 rbe-cascade --city paris    # Ville de Paris open data
 ```
 
-301 tests, all on inputs whose correct answer can be worked out by hand.
+331 tests, all on inputs whose correct answer can be worked out by hand.
 
 ## Running it
 
@@ -96,6 +96,10 @@ equations and add nothing to them. `network.py` and `hydrology.py` are the
 extension. [ATTRIBUTION.md](ATTRIBUTION.md) draws the line precisely, and
 [docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) maps every function to the
 clause it implements.
+
+[docs/RELATED_WORK.md](docs/RELATED_WORK.md) sets the extension against
+Hahmann and Kedrowski's UF-OKN ontology (COSIT 2024) — what was taken from
+it, where this goes further, and what it still lacks.
 
 ---
 
@@ -313,12 +317,13 @@ src/rbe_cascade/
   synthetic.py   the invented city
   paris.py       Ville de Paris open data: fetch, reproject, infer topology
   cities.py      city specs, two access protocols, topology honesty flags
+  service_areas.py  Voronoi cabinet service areas; k-means seed placement
   preflight.py   the activation criterion, pure: no network, no model run
   server.py      local UI routes; calls the same functions the CLI calls
   webui/         one page, one CDN dependency, pinned
   pipeline.py    assembles assessments, runs the three comparisons
   plotting.py    figures
-tests/           301 tests
+tests/           331 tests
 docs/            clause-by-clause mapping
 outputs/         committed figures and tables
 ```

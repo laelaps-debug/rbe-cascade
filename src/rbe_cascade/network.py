@@ -70,6 +70,17 @@ class Asset:
             `AssetNetwork.filter_by_service_type`.
         provides: Service types this asset supplies to others. Informational;
             the dependency edge carries the authoritative type.
+        receptor: True for something people use rather than infrastructure
+            that serves other infrastructure -- a school, a care home, a
+            clinic. The distinction is not cosmetic: a count of failed
+            assets and a count of failed places people go are different
+            quantities, and reporting one as the other is how a model
+            flatters itself.
+        people: How many people this receptor serves, where that is known.
+            `None` means unknown and is NOT zero. Defaulting an unknown
+            population to zero makes it vanish from every total while the
+            total still looks precise, so the reporting counts coverage
+            separately and says how much of it is missing.
     """
 
     id: str
@@ -81,8 +92,19 @@ class Asset:
     sector: str
     requires: frozenset[str] = frozenset()
     provides: frozenset[str] = frozenset()
+    receptor: bool = False
+    people: float | None = None
 
     def __post_init__(self) -> None:
+        if self.people is not None and self.people < 0:
+            raise ValueError(
+                f"asset {self.id!r} has negative population {self.people}"
+            )
+        if self.people is not None and not self.receptor:
+            raise ValueError(
+                f"asset {self.id!r} carries a population but is not marked a "
+                f"receptor; population belongs to places people use"
+            )
         for name, value in (("requires", self.requires),
                             ("provides", self.provides)):
             unknown = set(value) - SERVICE_TYPES
@@ -232,29 +254,11 @@ class AssetNetwork:
         rejected -- but an exact topological-order solution only exists
         without them, which matters for testing.
         """
-        colour = {a.id: 0 for a in self.assets}  # 0 white, 1 grey, 2 black
-        adjacency: dict[str, list[str]] = {a.id: [] for a in self.assets}
-        for dep in self.dependencies:
-            adjacency[dep.upstream].append(dep.downstream)
-
-        def visit(node: str) -> bool:
-            colour[node] = 1
-            for nxt in adjacency[node]:
-                if colour[nxt] == 1:
-                    return True
-                if colour[nxt] == 0 and visit(nxt):
-                    return True
-            colour[node] = 2
-            return False
-
-        import sys
-
-        limit = sys.getrecursionlimit()
-        sys.setrecursionlimit(max(limit, 10 * self.n + 1000))
         try:
-            return any(colour[a.id] == 0 and visit(a.id) for a in self.assets)
-        finally:
-            sys.setrecursionlimit(limit)
+            self.topological_order()
+            return False
+        except ValueError:
+            return True
 
     def topological_order(self) -> list[str]:
         """Asset ids in dependency order, upstream first (Kahn's algorithm).
@@ -421,6 +425,10 @@ def propagate_with_confidence_bands(
         Mapping from "p5"/"p50"/"p95" (per the requested percentiles) to
         per-asset arrays, plus "mean".
     """
+    if n_samples == 0:
+        zeros = np.zeros(network.n)
+        return {f"p{int(q)}": zeros for q in percentiles} | {"mean": zeros}
+
     rng = np.random.default_rng(seed)
     d = _as_array(network, direct_loss)
     samples = np.empty((n_samples, network.n))

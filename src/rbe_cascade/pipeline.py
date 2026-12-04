@@ -268,7 +268,7 @@ def antecedent_sweep(
     rows = []
     for sm in moistures:
         event = RainfallEvent(
-            name=f"62mm/6h at SM={sm:.2f}",
+            name=f"{depth_mm:.0f}mm/{duration_h:.0f}h at SM={sm:.2f}",
             depth_mm=depth_mm,
             duration_h=duration_h,
             soil_moisture=sm,
@@ -323,6 +323,23 @@ def compare_interventions(
     All three are scored with the method's own response-effectiveness
     equations, so the comparison is made in the published framework rather
     than in one invented for the purpose.
+
+    **The guarantee does not transfer to the headline column, and the two
+    objectives must be read together.** `greedy_hardening_set` maximises
+    total expected service loss removed, which is submodular and carries the
+    usual (1 - 1/e) bound. Response effectiveness is computed on the Overall
+    Risk Value, which is the CWA's weighted aggregation up a five-level
+    hierarchy -- a different objective, and not one the bound covers. A
+    Macro Category of four care homes weighs as much as one of two hundred
+    street lights, so an asset count and a Risk Value disagree about what is
+    worth protecting, and greedy optimises the count.
+
+    The effect is visible once receptors are in the network: greedy wins on
+    service loss removed and can lose by a few tenths of a point on
+    response effectiveness. That is not a defect in the selection, it is two
+    objectives disagreeing, so both are reported and neither is presented as
+    the answer. Optimising the Risk Value directly would lose the guarantee,
+    since the CWA aggregation is not submodular.
     """
     field = hydrology.flood_field(network, event)
     direct = hydrology.direct_failure_probability(network, field)

@@ -315,7 +315,7 @@ def geometric_sensitivity(
         ("exposure", exposure),
         ("vulnerability", vulnerability),
     ):
-        out[name] = float(w * rv / value) if value > 0 else float("inf")
+        out[name] = float(w * rv / value) if value > 0 else None
     return out
 
 

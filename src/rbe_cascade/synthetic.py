@@ -88,6 +88,7 @@ def build_city(
     signals_per_cabinet: int = 2,
     cctv_per_cabinet: int = 1,
     extent_m: float = 2000.0,
+    receptors: bool = True,
 ) -> AssetNetwork:
     """Generate the asset network.
 
@@ -197,5 +198,43 @@ def build_city(
                     Dependency(comms.id, cam.id, strength=0.9, confidence=0.6,
                                service_type=COMMUNICATION)
                 )
+
+    # Places people use. Without them the Overall Risk Value is a statement
+    # about lamps, and CWA 18284:2026 assesses exposed elements -- §3.11,
+    # the people and systems present in hazard-prone areas. A school is one
+    # in the sense the standard means; a lamp only in the thin sense that it
+    # is property.
+    if receptors:
+        from .receptors import RECEPTOR_KINDS, connect_receptors
+
+        cabinets = [a for a in assets if a.kind == "feeder_cabinet"]
+        people_by_kind = {
+            "school": (180, 620), "childcare": (25, 80),
+            "care_home": (40, 110), "emergency_shelter": (0, 0),
+        }
+        receptor_assets: list[Asset] = []
+        for kind, count in (("school", 8), ("childcare", 12),
+                            ("care_home", 4), ("emergency_shelter", 3)):
+            spec = RECEPTOR_KINDS[kind]
+            for _ in range(count):
+                x = float(rng.uniform(0, extent_m))
+                y = float(rng.uniform(0, extent_m))
+                low, high = people_by_kind[kind]
+                # Two in five carry no headcount, which is the normal state
+                # of municipal registers and the case the reporting has to
+                # survive: unknown is not zero.
+                served = (float(rng.integers(low, high + 1))
+                          if high and rng.random() > 0.4 else None)
+                counters[kind] = counters.get(kind, 0) + 1
+                receptor_assets.append(Asset(
+                    id=f"{kind}-{counters[kind]:03d}", kind=kind,
+                    x=x, y=y, elevation=elevation_at(x, y),
+                    threshold_m=spec.threshold_m, sector=spec.sector,
+                    requires=spec.requires, receptor=True, people=served,
+                ))
+        assets.extend(receptor_assets)
+        deps.extend(connect_receptors(
+            receptor_assets, cabinets, confidence=0.55
+        ))
 
     return AssetNetwork(assets=assets, dependencies=deps)

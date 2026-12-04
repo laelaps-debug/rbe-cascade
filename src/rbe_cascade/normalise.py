@@ -142,4 +142,5 @@ def _check_benchmarks(x_min: float, x_max: float) -> None:
 
 
 def _clip(value):
-    return np.clip(value, 0.0, 1.0)
+    result = np.clip(value, 0.0, 1.0)
+    return float(result) if np.ndim(result) == 0 else result

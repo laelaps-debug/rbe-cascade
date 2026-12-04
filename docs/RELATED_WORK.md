@@ -134,28 +134,74 @@ recovers 0.09, because the other still fails the cabinet. Blame and benefit
 differ by a factor of five and a half. Attribution explains what happened;
 criticality decides what to do.
 
+### Places people use
+
+Their ~600 non-utility features — schools, childcare, colleges, chosen
+because municipal plans use them as emergency shelters — are what let them
+report the share of residences affected. Without an equivalent this
+repository could compute a cascade and not say who it hurt, which is the
+difference between an engineering curiosity and a risk assessment. It also
+sat badly with the standard being implemented: CWA 18284:2026 assesses
+*exposed elements* (§3.11), and a street light is one only in the thin sense
+that it is property.
+
+`receptors.py` adds them. A receptor is an ordinary `Asset` with
+`receptor=True`, so it floods, depends, propagates and aggregates into the
+CWA hierarchy by the same code as everything else; what it adds is a second
+reading of the same result. Receptor sectors are kept separate from
+infrastructure sectors, because a Macro Category mixing schools and lamps
+hides the finding.
+
+Three things it refuses to claim, each enforced by a test:
+
+- **Loss of service is an impact pathway, not an impact.** A school with no
+  power at three in the morning in August is fine. Whether lost supply
+  becomes harm depends on time, duration and what the place was doing, none
+  of which is modelled. The output says "loses service" throughout.
+- **An unknown headcount is `None`, never `0`.** Defaulting it to zero makes
+  a receptor vanish from every total while the total still looks exact.
+  Coverage is reported over the receptors that *actually lose service*, not
+  over the register: ninety-nine counted schools that stay dry and one
+  uncounted school that floods is 99% register coverage and 0% coverage of
+  the answer.
+- **No importance weighting.** A hospital matters more than a hairdresser,
+  but no defensible weighting exists in the CWA or in the open data, so none
+  is invented.
+
+Combined with attribution, this is what the rest of the stack was for. A
+flooded substation stops being "13.9 assets lost" and becomes:
+
+```
+  substation-003 alone accounts for 0.7 of them, about 147 people:
+    school-003               school             100% of its failure
+    school-005               school             100% of its failure
+    emergency_shelter-002    emergency_shelter  100% of its failure
+```
+
+**One pre-existing defect this exposed.** `greedy_hardening_set` maximises
+total expected service loss removed, which is submodular and carries the
+(1 − 1/e) bound; `compare_interventions` reported only response
+effectiveness, computed on the weighted Overall Risk Value, which the bound
+does not cover. With receptors in the network a Macro Category of four care
+homes weighs as much as one of two hundred lamps, the two objectives
+diverged, and greedy began scoring *below* ranked on the printed column —
+making a correct selection look broken. Both objectives are now reported
+side by side and the disagreement is stated when it occurs.
+
 ### What this repository still lacks
 
-Open, in priority order. End-use features are the next deliverable.
+Open, in priority order.
 
-1. **End-use features.** They carry ~600 non-utility features — schools,
-   childcare, colleges, selected because they serve as emergency shelters —
-   and report the share of residences affected. This repository is
-   infrastructure serving infrastructure: nothing in the graph is a person, a
-   building or a service anyone receives. The CWA's framing is *exposed
-   elements* at risk, so this is the gap that most weakens the work as a
-   contribution to it.
-
-2. **Time.** Their flood data carries minimum and maximum levels *with
+1. **Time.** Their flood data carries minimum and maximum levels *with
    associated times*. Here the flood is a single planar fill and `duration_h`
    only reports intensity. CWA §4.7 is explicitly about time-varying risk.
 
-3. **Redundancy and alternatives.** Their future work, and not addressed here
+2. **Redundancy and alternatives.** Their future work, and not addressed here
    either: two substations feeding one area, backup generators, an urgent care
    centre substituting for a hospital. `strength` can express a weakened
    dependency but there is no N−1 notion.
 
-4. **A published semantic layer.** Their ontology is OWL with SPARQL and the
+3. **A published semantic layer.** Their ontology is OWL with SPARQL and the
    inference runs in the triple store. Here, `sector` and the service types
    are bare strings in Python. No SAREF extension for risk or resilience
    exists; this is the obvious place for one.

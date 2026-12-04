@@ -1,0 +1,5 @@
+kind,sector,n,expected_losing_service,expected_from_cascade,people_known,people_total,expected_people_affected,expected_loss_with_population,expected_loss_without_population
+school,Education,8,1.387387069351894,1.112074796001101,6,2235.0,167.96756388030968,0.46371767151907006,0.9236693978328239
+care_home,Health and Social Care,4,0.7864140113771739,0.004763858350917749,1,77.0,0.0,0.0,0.7864140113771739
+emergency_shelter,Public Services,3,0.13596341725235428,0.13596341725235428,0,0.0,0.0,0.0,0.13596341725235428
+childcare,Education,12,0.02181754838367511,0.02181754838367511,8,406.0,0.0,0.0,0.02181754838367511

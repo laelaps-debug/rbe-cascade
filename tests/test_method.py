@@ -199,4 +199,4 @@ class TestSensitivity:
         assert s["exposure"] > s["vulnerability"] > s["hazard"]
 
     def test_zero_component_is_infinitely_sensitive(self):
-        assert geometric_sensitivity(0.0, 0.5, 0.5)["hazard"] == float("inf")
+        assert geometric_sensitivity(0.0, 0.5, 0.5)["hazard"] is None

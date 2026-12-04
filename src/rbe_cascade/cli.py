@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import attribution, plotting
+from . import attribution, plotting, receptors
 from .hydrology import RainfallEvent
 from .pipeline import antecedent_sweep, compare, compare_interventions
 from .synthetic import build_city
@@ -112,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--samples", type=int, default=400,
                         help="Monte Carlo samples for topology confidence")
     args = parser.parse_args(argv)
+
+    if args.bbox and (args.bbox[0] >= args.bbox[2] or args.bbox[1] >= args.bbox[3]):
+        parser.error("--bbox: LON_MIN must be < LON_MAX and LAT_MIN < LAT_MAX")
 
     out = args.outputs
     out.mkdir(parents=True, exist_ok=True)
@@ -265,6 +268,32 @@ def main(argv: list[str] | None = None) -> int:
                 city, result.propagation, city.ids()[worst], att
             ).text())
 
+    # 1c. Who is affected. Everything above counts assets; CWA 18284:2026
+    #     assesses exposed elements, and a lamp is one only in the thin
+    #     sense that it is property.
+    impact = receptors.impact_summary(city, result.propagation)
+    if impact.get("n_receptors"):
+        print("\nwho loses service:")
+        print(receptors.impact_text(impact))
+        pd.DataFrame(impact["by_kind"]).to_csv(
+            out / "receptor_impact.csv", index=False
+        )
+        if influence:
+            who = receptors.who_is_affected_by(
+                city, result.propagation, influence[0]["asset_id"], att
+            )
+            if who["n_receptors_affected"]:
+                people = (
+                    f", about {who['expected_people_affected']:.0f} people"
+                    if who["expected_people_affected"] is not None else ""
+                )
+                print(f"\n  {who['root']} alone accounts for "
+                      f"{who['expected_receptors_lost']:.1f} of them"
+                      f"{people}:")
+                for row in who["receptors"][:4]:
+                    print(f"    {row['receptor']:<24} {row['kind']:<18} "
+                          f"{row['share_from_this_root']:.0%} of its failure")
+
     # 2. Antecedent moisture sweep.
     sweep = antecedent_sweep(city, depth_mm=args.rainfall_mm,
                              duration_h=args.duration_h)
@@ -279,11 +308,27 @@ def main(argv: list[str] | None = None) -> int:
     interventions = compare_interventions(city, event, budget=args.budget)
     interventions_df = pd.DataFrame(interventions.rows)
     interventions_df.to_csv(out / "interventions.csv", index=False)
+    # Both objectives, because they disagree and only one carries the
+    # (1 - 1/e) guarantee. Greedy maximises service loss removed; response
+    # effectiveness is computed on the CWA Overall Risk Value, where a Macro
+    # Category of four care homes weighs as much as one of two hundred
+    # lamps. Printing only the second makes a correct selection look broken.
     print(f"\nhardening {args.budget} assets:")
+    print(f"  {'strategy':<24} {'response eff.':>14} {'residual':>10}"
+          f" {'service loss removed':>22}")
     for row in interventions.rows:
-        print(f"  {row['strategy']:<24} "
-              f"response effectiveness {row['relative_pct']:5.1f}%  "
-              f"residual {row['residual_risk']:.4f}")
+        print(f"  {row['strategy']:<24} {row['relative_pct']:>13.1f}% "
+              f"{row['residual_risk']:>10.4f} "
+              f"{row['service_loss_removed']:>22.3f}")
+
+    best_rv = max(interventions.rows, key=lambda r: r["relative_pct"])
+    best_loss = max(interventions.rows, key=lambda r: r["service_loss_removed"])
+    if best_rv["strategy"] != best_loss["strategy"]:
+        print(f"  The two objectives disagree: {best_loss['strategy']!r} "
+              f"removes the most expected service loss, which is what the "
+              f"greedy bound covers, while {best_rv['strategy']!r} scores "
+              f"higher on the weighted Risk Value. Neither is wrong; they "
+              f"are answers to different questions.")
 
     figures = [
         plotting.plot_network(city, result, out / "network.png"),
